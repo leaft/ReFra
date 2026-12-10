@@ -27,6 +27,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
 
       - name: Install Android toolchain
         run: |
@@ -35,7 +37,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.0" "build-tools;37.0.0" "ndk;$ndk_version" "cmake;3.31.6"
 
-      - name: Build and verify the signed APK
+      - name: Build the signed APK
         env:
           REFRA_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_KEY_ALIAS: ${{ secrets.ALIAS }}
@@ -58,7 +60,15 @@ jobs:
           ./gradlew :app:androidApp:assembleArm64-v8aNoMLDebug --build-cache --max-workers=2 \
             '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx3g' -Pandroid.injected.build.abi=arm64-v8a
 
-          mapfile -d '' -t apks < <(find app/androidApp/build/outputs/apk -name '*.apk' -type f -print0)
+          keytool -exportcert -keystore "$keystore" -alias "$SIGNING_KEY_ALIAS" \
+            -storepass:env SIGNING_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1 \
+            > "$RUNNER_TEMP/refra-signer-sha256"
+
+      - name: Verify and stage the single APK
+        run: |
+          outputs=app/androidApp/build/outputs/apk-renamed
+          test -d "$outputs"
+          mapfile -d '' -t apks < <(find "$outputs" -name '*.apk' -type f -print0)
           test "${#apks[@]}" -eq 1
           apk="${apks[0]}"
           tools="$ANDROID_HOME/build-tools/37.0.0"
@@ -66,13 +76,11 @@ jobs:
           grep -Fq "package: name='com.dot.gallery.debug'" "$RUNNER_TEMP/refra-badging.txt"
           grep -Exq "native-code: 'arm64-v8a' *" "$RUNNER_TEMP/refra-badging.txt"
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/refra-apksigner.txt"
-          certificate="$(keytool -exportcert -keystore "$keystore" -alias "$SIGNING_KEY_ALIAS" \
-            -storepass:env SIGNING_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1)"
+          certificate="$(cat "$RUNNER_TEMP/refra-signer-sha256")"
           awk -v expected="$certificate" '
             /certificate SHA-256 digest:/ && $NF == expected { matched = 1 }
             END { exit !matched }
           ' "$RUNNER_TEMP/refra-apksigner.txt"
-          scripts/verify-16kb-alignment.sh "$apk"
           install -D -m 644 "$apk" dist/ReFra-PikPak-arm64-v8a-NoML.apk
 
       - uses: actions/upload-artifact@v7
@@ -80,3 +88,7 @@ jobs:
           name: ReFra-PikPak-arm64-v8a-NoML
           path: dist/ReFra-PikPak-arm64-v8a-NoML.apk
           if-no-files-found: error
+
+
+      - name: Verify 16 KB alignment
+        run: scripts/verify-16kb-alignment.sh dist/ReFra-PikPak-arm64-v8a-NoML.apk
