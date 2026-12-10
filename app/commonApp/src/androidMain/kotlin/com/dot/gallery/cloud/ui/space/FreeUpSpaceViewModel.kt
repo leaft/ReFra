@@ -31,7 +31,9 @@ import com.dot.gallery.core.presentation.util.remove
 import com.dot.gallery.cloud.sync.FreeUpSpaceAutoScheduler
 import com.dot.gallery.cloud.sync.FreeUpSpaceEngine
 import com.dot.gallery.cloud.sync.FREE_UP_SPACE_ANY_AGE_CUTOFF
+import com.dot.gallery.cloud.core.ProviderType
 import com.dot.gallery.cloud.sync.FREE_UP_SPACE_DEFAULT_CUTOFF_DAYS
+import com.dot.gallery.cloud.sync.PIKPAK_DEFAULT_CUTOFF_DAYS
 import com.dot.gallery.cloud.sync.FREE_UP_SPACE_DEFAULT_INTERVAL_DAYS
 import com.dot.gallery.cloud.sync.FREE_UP_SPACE_NEVER_CUTOFF
 import com.dot.gallery.cloud.sync.FreeUpSpaceScanOutcome
@@ -105,12 +107,15 @@ class FreeUpSpaceViewModel @Inject constructor(
             }
             val id = resolvedConfigId
             val preferences = runCatching { context.activeDataStore.data.first() }.getOrNull()
+            val config = configDao.getById(id)
+            val defaultDays = if (config?.providerType == ProviderType.WEBDAV &&
+                !config.apiKey.isNullOrBlank() && preferences?.get(autoEnabledKey(id)) != true
+            ) PIKPAK_DEFAULT_CUTOFF_DAYS else FREE_UP_SPACE_DEFAULT_CUTOFF_DAYS
             _uiState.update {
                 it.copy(
                     preferencesLoaded = true,
                     keepFavorites = preferences?.get(keepFavoritesKey(id)) ?: true,
-                    cutoffDays = preferences?.get(cutoffDaysKey(id))
-                        ?: FREE_UP_SPACE_DEFAULT_CUTOFF_DAYS,
+                    cutoffDays = preferences?.get(cutoffDaysKey(id)) ?: defaultDays,
                     autoEnabled = preferences?.get(autoEnabledKey(id)) ?: false,
                     autoIntervalDays = preferences?.get(autoIntervalDaysKey(id))
                         ?: FREE_UP_SPACE_DEFAULT_INTERVAL_DAYS
@@ -148,7 +153,7 @@ class FreeUpSpaceViewModel @Inject constructor(
     }
 
     fun setCutoffDays(days: Int) {
-        if (!_uiState.value.preferencesLoaded) return
+        if (!_uiState.value.preferencesLoaded || days !in NEVER_CUTOFF..365) return
         _uiState.update {
             it.copy(
                 cutoffDays = days,
@@ -167,9 +172,15 @@ class FreeUpSpaceViewModel @Inject constructor(
 
     fun setAutoEnabled(enabled: Boolean) {
         if (!_uiState.value.preferencesLoaded) return
+        val chosenDays = _uiState.value.cutoffDays
         _uiState.update { it.copy(autoEnabled = enabled) }
         viewModelScope.launch {
-            context.activeDataStore.edit { it[autoEnabledKey(resolvedConfigId)] = enabled }
+            context.activeDataStore.edit { prefs ->
+                prefs[autoEnabledKey(resolvedConfigId)] = enabled
+                if (enabled && prefs[cutoffDaysKey(resolvedConfigId)] == null) {
+                    prefs[cutoffDaysKey(resolvedConfigId)] = chosenDays
+                }
+            }
             autoScheduler.sync(resolvedConfigId, enabled, _uiState.value.autoIntervalDays)
         }
     }
@@ -222,7 +233,7 @@ class FreeUpSpaceViewModel @Inject constructor(
         }
         viewModelScope.launch {
             try {
-                val result = engine.scan(options.cutoffDays, options.keepFavorites) { scanned ->
+                val result = engine.scan(options.cutoffDays, options.keepFavorites, resolvedConfigId) { scanned ->
                     _uiState.update { it.copy(scannedCount = scanned) }
                 } ?: throw IllegalStateException(context.getString(Res.string.error_title))
                 _uiState.value = _uiState.value.copy(
@@ -285,7 +296,8 @@ class FreeUpSpaceViewModel @Inject constructor(
                 candidates,
                 state.cutoffDays,
                 state.keepFavorites,
-                state.verifiedHashes
+                state.verifiedHashes,
+                resolvedConfigId
             )
             if (verified == null) {
                 _uiState.update {

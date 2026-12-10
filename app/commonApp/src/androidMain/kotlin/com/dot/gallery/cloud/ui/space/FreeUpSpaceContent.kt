@@ -23,6 +23,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -51,6 +58,10 @@ import com.dot.gallery.generated.resources.cloud_free_space_auto
 import com.dot.gallery.generated.resources.cloud_free_space_auto_frequency
 import com.dot.gallery.generated.resources.cloud_free_space_auto_summary
 import com.dot.gallery.generated.resources.cloud_free_space_cutoff
+import com.dot.gallery.generated.resources.cloud_free_space_custom_days
+import com.dot.gallery.generated.resources.cloud_free_space_days_range
+import com.dot.gallery.generated.resources.cloud_policy_apply
+import com.dot.gallery.generated.resources.cloud_policy_cancel
 import com.dot.gallery.generated.resources.cloud_free_space_description
 import com.dot.gallery.generated.resources.cloud_free_space_every_3d
 import com.dot.gallery.generated.resources.cloud_free_space_every_day
@@ -76,9 +87,39 @@ fun FreeUpSpaceContent(
     onCancelDeletion: () -> Unit,
     initialScrollIndex: Int = 0,
 ) {
-    // "Never" (sentinel -1) is listed first and is the default so nothing is ever
-    // removed until the user explicitly opts into an age range; "Any age" (0)
-    // sits next to it and drops the minimum-age filter entirely.
+    var customDays by remember { mutableStateOf<String?>(null) }
+    customDays?.let { input ->
+        val days = input.toIntOrNull()
+        AlertDialog(
+            onDismissRequest = { customDays = null },
+            title = { Text(stringResource(Res.string.cloud_free_space_custom_days)) },
+            text = {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { value ->
+                        if (value.length <= 3 && value.all(Char::isDigit)) customDays = value
+                    },
+                    label = { Text(stringResource(Res.string.cloud_free_space_days_range)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = days != null && days in 1..365,
+                    onClick = {
+                        days?.let(onCutoffDays)
+                        customDays = null
+                    }
+                ) { Text(stringResource(Res.string.cloud_policy_apply)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { customDays = null }) {
+                    Text(stringResource(Res.string.cloud_policy_cancel))
+                }
+            }
+        )
+    }
     val cutoffOptions = listOf(
         FreeUpSpaceViewModel.NEVER_CUTOFF,
         FreeUpSpaceViewModel.ANY_AGE_CUTOFF,
@@ -87,6 +128,7 @@ fun FreeUpSpaceContent(
     val keepFavoritesTitle = stringResource(Res.string.cloud_free_space_keep_favorites)
     val keepFavoritesSummary = stringResource(Res.string.cloud_free_space_keep_favorites_summary)
     val cutoffHeader = stringResource(Res.string.cloud_free_space_cutoff)
+    val customDaysLabel = stringResource(Res.string.cloud_free_space_custom_days)
     val cutoffLabels = mapOf(
         FreeUpSpaceViewModel.NEVER_CUTOFF to stringResource(Res.string.cloud_free_space_never),
         FreeUpSpaceViewModel.ANY_AGE_CUTOFF to stringResource(Res.string.cloud_free_space_any_age),
@@ -112,6 +154,7 @@ fun FreeUpSpaceContent(
         keepFavoritesTitle,
         keepFavoritesSummary,
         cutoffHeader,
+        customDaysLabel,
         scanningTitle,
         scanTitle,
         autoTitle,
@@ -149,7 +192,6 @@ fun FreeUpSpaceContent(
                 val pos = when {
                     cutoffOptions.size == 1 -> Position.Alone
                     index == 0 -> Position.Top
-                    index == cutoffOptions.lastIndex -> Position.Bottom
                     else -> Position.Middle
                 }
                 add(
@@ -162,6 +204,16 @@ fun FreeUpSpaceContent(
                     )
                 )
             }
+
+            add(
+                SettingsEntity.Preference(
+                    title = customDaysLabel,
+                    rightText = state.cutoffDays.takeIf { it in 1..365 && it !in cutoffOptions }?.toString(),
+                    enabled = optionsEnabled,
+                    onClick = { customDays = state.cutoffDays.takeIf { it in 1..365 }?.toString().orEmpty() },
+                    screenPosition = Position.Bottom
+                )
+            )
 
             // Automatic removal
             add(SettingsEntity.Header(title = frequencyHeader))

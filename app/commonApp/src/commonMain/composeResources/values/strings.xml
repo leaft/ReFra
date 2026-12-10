@@ -1218,4 +1218,10 @@
     <string name="duplicates_copy_position">Copy %1$d of %2$d</string>
     <string name="duplicates_dont_remove">Don't remove</string>
     <string name="duplicates_keep_this_copy">Keep this copy</string>
+    <string name="cloud_pikpak_token">PikPak personal access token (optional)</string>
+    <string name="cloud_pikpak_token_hint">Use a read-only token for GCID verification and previews</string>
+    <string name="cloud_free_space_custom_days">Custom retention period</string>
+    <string name="cloud_free_space_days_range">Days to keep (1–365)</string>
+    <string name="cloud_policy_apply">Apply</string>
+    <string name="cloud_policy_cancel">Cancel</string>
 </resources>

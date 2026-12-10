@@ -60,7 +60,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -772,18 +771,7 @@ class CloudUploadWorker @Inject constructor(
 
     private suspend fun computeSha1(media: Media): String? = withContext(Dispatchers.IO) {
         try {
-            val uri = media.getUri()
-            applicationContext.contentResolver.openInputStream(uri)?.use { input ->
-                val digest = MessageDigest.getInstance("SHA-1")
-                val buffer = ByteArray(HASH_BUFFER_SIZE)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    digest.update(buffer, 0, read)
-                }
-                digest.digest().joinToString("") { "%02x".format(it) }
-            }
+            LocalBackupDigest.sha1(applicationContext, media)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -825,7 +813,6 @@ class CloudUploadWorker @Inject constructor(
         const val PHASE_UPLOADING = "uploading"
         const val PHASE_COMPLETE = "complete"
         private const val MAX_TRACKED_FILES = 50
-        private const val HASH_BUFFER_SIZE = 64 * 1024
         private const val HASH_FAILED = ""
         private const val BULK_CHECK_SIZE = 50
 

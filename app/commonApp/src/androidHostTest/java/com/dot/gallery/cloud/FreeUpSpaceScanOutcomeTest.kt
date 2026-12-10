@@ -80,4 +80,15 @@ class FreeUpSpaceScanOutcomeTest {
         val eightyNineDaysAgoSeconds = (nowMs - 89L * 86_400_000L) / 1000L
         assertFalse(passesFreeUpSpaceAge(eightyNineDaysAgoSeconds, 90, nowMs))
     }
+
+    @Test
+    fun retentionHonoursTheYearLimitAndKeepsFilesWithAnUnknownDate() {
+        val nowMs = 1_800_000_000_000L
+        val cutoff = nowMs / 1000 - 365L * 86_400
+        assertFalse(passesFreeUpSpaceAge(cutoff, 365, nowMs))
+        assertTrue(passesFreeUpSpaceAge(cutoff - 1, 365, nowMs))
+        assertFalse(passesFreeUpSpaceAge(cutoff - 1, 366, nowMs))
+        assertFalse(passesFreeUpSpaceAge(0, 30, nowMs))
+    }
+
 }

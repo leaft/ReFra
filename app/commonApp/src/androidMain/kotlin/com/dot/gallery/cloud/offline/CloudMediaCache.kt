@@ -104,15 +104,19 @@ class CloudMediaCache @Inject constructor(
     }
 
     /** Write bytes straight into the pinned tier (used by the offline download worker). */
-    fun storePinned(key: String, bytes: ByteArray, contentType: String? = null): Boolean = runCatching {
+    fun storePinned(
+        key: String,
+        bytes: ByteArray,
+        contentType: String? = null,
+        replace: Boolean = false
+    ): Boolean = runCatching {
         if (bytes.isEmpty()) return false
         val tmp = File(pinnedDir, "$key.${System.nanoTime()}.tmp")
         tmp.writeBytes(bytes)
         val target = pinnedFile(key)
         when {
-            target.isFile && target.length() > 0L -> tmp.delete()
+            !replace && target.isFile && target.length() > 0L -> tmp.delete()
             else -> {
-                target.delete()
                 if (!tmp.renameTo(target)) {
                     tmp.delete()
                     return false

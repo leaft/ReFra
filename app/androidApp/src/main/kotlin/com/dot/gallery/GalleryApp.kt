@@ -327,6 +327,8 @@ class GalleryApp : Application(), SingletonSketch.Factory, ComponentOwner {
         }
 
         CloudFetcherRegistryHolder.registry = providerRegistry
+        CloudFetcherRegistryHolder.mediaCache = cloudMediaCache
+        CloudFetcherRegistryHolder.offlineModeManager = offlineModeManager
         // Register on-device local capability providers (People). Keyed by a reserved negative
         // config id so it never collides with real cloud account ids. isAvailable() gates on the
         // face model being installed, so it stays hidden until models are present.

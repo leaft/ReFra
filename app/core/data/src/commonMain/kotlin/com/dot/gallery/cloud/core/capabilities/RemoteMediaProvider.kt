@@ -64,6 +64,9 @@ interface RemoteMediaProvider : MediaCapabilityProvider {
     fun getThumbnailUrl(remoteId: String, size: ThumbnailSize, fileId: String?): String =
         getThumbnailUrl(remoteId, size)
 
+    /** Optional thumbnail transport for signed provider links that use different credentials. */
+    suspend fun loadServerPreview(remoteId: String, size: ThumbnailSize): CloudPreview? = null
+
     fun getOriginalUrl(remoteId: String): String
     fun getAuthHeaders(): Map<String, String>
 
@@ -101,3 +104,5 @@ interface RemoteMediaProvider : MediaCapabilityProvider {
 
     fun configure(config: CloudServerConfig)
 }
+
+data class CloudPreview(val bytes: ByteArray, val contentType: String)

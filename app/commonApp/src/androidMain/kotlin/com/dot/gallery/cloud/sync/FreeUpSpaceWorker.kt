@@ -75,7 +75,7 @@ class FreeUpSpaceWorker @Inject constructor(
         val keepFavorites = prefs[keepFavoritesKey(configId)] ?: true
 
         val scan = try {
-            engine.scan(cutoffDays, keepFavorites)
+            engine.scan(cutoffDays, keepFavorites, configId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -91,12 +91,9 @@ class FreeUpSpaceWorker @Inject constructor(
             return WorkerResult.Success()
         }
 
-        // Local-only recheck: the scan just verified remote presence, but a long
-        // scan leaves room for local changes (new edits, favorites, deletes) —
-        // drop anything that no longer matches before touching the filesystem.
         val stillDeletable = try {
-            engine.currentlyDeletable(
-                scan.verified, cutoffDays, keepFavorites, scan.verifiedHashes
+            engine.reverifyForDeletion(
+                scan.verified, cutoffDays, keepFavorites, scan.verifiedHashes, configId
             )
         } catch (e: CancellationException) {
             throw e
@@ -104,6 +101,7 @@ class FreeUpSpaceWorker @Inject constructor(
             printError("worker.free-space", "deletion re-check failed", e)
             null
         } ?: return WorkerResult.Retry("deletion re-check failed", attemptCap = MAX_ATTEMPTS)
+        if (stillDeletable.isEmpty()) return WorkerResult.Success()
 
         var deleted = 0
         stillDeletable.chunked(FREE_UP_SPACE_DELETE_BATCH_SIZE).forEach { batch ->

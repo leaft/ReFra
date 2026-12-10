@@ -6,6 +6,10 @@
 package com.dot.gallery.cloud.sync
 
 import android.content.Context
+import android.content.ContentUris
+import android.net.Uri
+import androidx.datastore.preferences.core.edit
+import com.dot.gallery.core.activeDataStore
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -22,7 +26,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.security.MessageDigest
 import javax.inject.Inject
 import com.dot.gallery.core.injection.Singleton
 import com.dot.gallery.domain.model.UriMedia
@@ -46,8 +49,18 @@ internal const val FREE_UP_SPACE_NEVER_CUTOFF = -1
 /** Age cutoff imposing no minimum — every local item passes the age filter. */
 internal const val FREE_UP_SPACE_ANY_AGE_CUTOFF = 0
 
-/** Default age cutoff for a provider that never picked one — 90 days. */
 internal const val FREE_UP_SPACE_DEFAULT_CUTOFF_DAYS = 90
+internal const val PIKPAK_DEFAULT_CUTOFF_DAYS = 30
+
+private val protectedCloudDownloadsKey = stringSetPreferencesKey("cloud_protected_downloads")
+
+/** Store before publishing the MediaStore row so background cleanup cannot race a download. */
+internal suspend fun protectCloudDownload(context: Context, uri: Uri) {
+    val id = ContentUris.parseId(uri).toString()
+    context.activeDataStore.edit { prefs ->
+        prefs[protectedCloudDownloadsKey] = prefs[protectedCloudDownloadsKey].orEmpty() + id
+    }
+}
 
 internal const val FREE_UP_SPACE_DEFAULT_INTERVAL_DAYS = 1
 
@@ -115,7 +128,9 @@ internal fun passesFreeUpSpaceAge(
     cutoffDays: Int,
     nowMs: Long
 ): Boolean = cutoffDays == FREE_UP_SPACE_ANY_AGE_CUTOFF ||
-        definedTimestampSeconds * 1000L < nowMs - cutoffDays.toLong() * 86_400_000L
+        (cutoffDays in 1..365 && definedTimestampSeconds > 0 &&
+            definedTimestampSeconds <= Long.MAX_VALUE / 1000L &&
+            definedTimestampSeconds * 1000L < nowMs - cutoffDays.toLong() * 86_400_000L)
 
 /** Outcome of one verification pass over the local library. */
 data class FreeUpSpaceScanResult(
@@ -172,30 +187,32 @@ class FreeUpSpaceEngine @Inject constructor(
     suspend fun scan(
         cutoffDays: Int,
         keepFavorites: Boolean,
+        configId: Long,
         onScanned: (scannedCount: Int) -> Unit = {}
     ): FreeUpSpaceScanResult? = withContext(Dispatchers.IO) {
         val allMedia = loadCompleteMedia() ?: return@withContext null
         val nowMs = System.currentTimeMillis()
-        val candidates = allMedia
-            .filter {
-                it.uri.scheme != "cloud" &&
+        val pinned = protectedDownloadIds()
+        val preferencesByAlbum = uploadPrefDao.getEnabledList().groupBy { it.albumId }
+        val candidates = allMedia.filter {
+                it.uri.scheme != "cloud" && it.id.toString() !in pinned &&
                     passesFreeUpSpaceAge(it.definedTimestamp, cutoffDays, nowMs)
             }
             .let { items ->
                 if (keepFavorites) items.filterNot { it.isFavorite }
                 else items
             }
-        val preferencesByAlbum = uploadPrefDao.getEnabledList().groupBy { it.albumId }
         val backedUpLocal = candidates.count { media ->
-            preferencesByAlbum[media.albumID].orEmpty().isNotEmpty()
+            preferencesByAlbum[media.albumID].orEmpty().any { it.serverConfigId == configId }
         }
         val configsById = configDao.getAll().first().associateBy { it.id }
-        val hashCache = mutableMapOf<Long, String?>()
+        beginVerification(configsById.keys)
         val verifiedHashes = mutableMapOf<Long, String>()
         val verified = candidates.filterIndexed { index, media ->
-            val checksum = hashCache.getOrPut(media.id) { computeSha1(media) }
             val destinations = preferencesByAlbum[media.albumID].orEmpty()
-            val presentEverywhere = checksum != null && destinations.isNotEmpty() &&
+            val included = destinations.any { it.serverConfigId == configId }
+            val checksum = if (included) computeSha1(media) else null
+            val presentEverywhere = checksum != null &&
                     destinations.all { preference ->
                         val provider = registry.getByConfigId(preference.serverConfigId)
                                 as? SyncCapableProvider ?: return@all false
@@ -233,28 +250,31 @@ class FreeUpSpaceEngine @Inject constructor(
         candidates: List<UriMedia>,
         cutoffDays: Int,
         keepFavorites: Boolean,
-        verifiedHashes: Map<Long, String>
+        verifiedHashes: Map<Long, String>,
+        configId: Long
     ): List<UriMedia>? = withContext(Dispatchers.IO) {
         val currentById = loadCompleteMedia()?.associateBy { media -> media.id }
             ?: return@withContext null
         val preferencesByAlbum = uploadPrefDao.getEnabledList().groupBy { it.albumId }
         val configsById = configDao.getAll().first().associateBy { it.id }
+        beginVerification(configsById.keys)
+        val pinned = protectedDownloadIds()
         val nowMs = System.currentTimeMillis()
         candidates.mapNotNull { candidate ->
             val media = currentById[candidate.id] ?: return@mapNotNull null
-            if (media.uri.scheme == "cloud" ||
+            if (media.uri.scheme == "cloud" || media.id.toString() in pinned ||
                 !passesFreeUpSpaceAge(media.definedTimestamp, cutoffDays, nowMs)
             ) {
                 return@mapNotNull null
             }
             if (keepFavorites && media.isFavorite) return@mapNotNull null
             val checksum = verifiedHashes[media.id] ?: return@mapNotNull null
-            if (!verifiedLocalRevisionMatches(media.id, computeSha1(media), verifiedHashes)) {
+            if (!verifiedLocalRevisionMatches(media.id, computeSha1(media, useCache = false), verifiedHashes)) {
                 return@mapNotNull null
             }
             val destinations = preferencesByAlbum[media.albumID].orEmpty()
             media.takeIf {
-                destinations.isNotEmpty() && destinations.all { preference ->
+                destinations.any { it.serverConfigId == configId } && destinations.all { preference ->
                     val provider = registry.getByConfigId(preference.serverConfigId)
                             as? SyncCapableProvider ?: return@all false
                     verifyRemoteContentAnyPath(
@@ -265,40 +285,11 @@ class FreeUpSpaceEngine @Inject constructor(
                             preference,
                             media
                         ),
-                        checksum
+                        checksum,
+                        preservePreview = true
                     )
                 }
             }
-        }
-    }
-
-    /**
-     * Local-only recheck used by the scheduled worker: confirms each item still
-     * exists, still passes the age/favorite filters and still hashes to the
-     * verified SHA-1 — without repeating the remote round-trips the scan just
-     * performed. Returns null when the media store could not be queried.
-     */
-    suspend fun currentlyDeletable(
-        candidates: List<UriMedia>,
-        cutoffDays: Int,
-        keepFavorites: Boolean,
-        verifiedHashes: Map<Long, String>
-    ): List<UriMedia>? = withContext(Dispatchers.IO) {
-        val currentById = loadCompleteMedia()?.associateBy { media -> media.id }
-            ?: return@withContext null
-        val nowMs = System.currentTimeMillis()
-        candidates.mapNotNull { candidate ->
-            val media = currentById[candidate.id] ?: return@mapNotNull null
-            if (media.uri.scheme == "cloud" ||
-                !passesFreeUpSpaceAge(media.definedTimestamp, cutoffDays, nowMs)
-            ) {
-                return@mapNotNull null
-            }
-            if (keepFavorites && media.isFavorite) return@mapNotNull null
-            if (!verifiedLocalRevisionMatches(media.id, computeSha1(media), verifiedHashes)) {
-                return@mapNotNull null
-            }
-            media
         }
     }
 
@@ -313,12 +304,32 @@ class FreeUpSpaceEngine @Inject constructor(
         null
     }
 
+    private suspend fun protectedDownloadIds(): Set<String> =
+        context.activeDataStore.data.first()[protectedCloudDownloadsKey].orEmpty()
+
+    private fun beginVerification(configIds: Collection<Long>) {
+        configIds.forEach { id ->
+            (registry.getByConfigId(id) as? SyncCapableProvider)?.beginLocalCleanupVerification()
+        }
+    }
+
     private suspend fun verifyRemoteContentAnyPath(
         provider: SyncCapableProvider,
         media: Media,
         targetPaths: List<String?>,
-        checksum: String
-    ): Boolean = targetPaths.any { verifyRemoteContent(provider, media, it, checksum) }
+        checksum: String,
+        preservePreview: Boolean = false
+    ): Boolean = targetPaths.any { path ->
+        verifyRemoteContent(provider, media, path, checksum) &&
+            (!preservePreview || try {
+                provider.preservePreviewBeforeLocalRemoval(media, path, checksum)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                printWarn("cloud.free-space", "preview could not be saved")
+                false
+            })
+    }
 
     private suspend fun verifyRemoteContent(
         provider: SyncCapableProvider,
@@ -336,18 +347,13 @@ class FreeUpSpaceEngine @Inject constructor(
         false
     }
 
-    fun computeSha1(media: Media): String? {
+    suspend fun computeSha1(media: Media, useCache: Boolean = true): String? {
         return try {
-            context.contentResolver.openInputStream(media.getUri())?.use { input ->
-                val digest = MessageDigest.getInstance("SHA-1")
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    digest.update(buffer, 0, read)
-                }
-                digest.digest().joinToString("") { "%02x".format(it) }
-            }
-        } catch (_: Exception) { null }
+            LocalBackupDigest.sha1(context, media, useCache = useCache)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 }

@@ -1067,4 +1067,10 @@
         <item quantity="one">%1$d 年前</item>
         <item quantity="other">%1$d年前</item>
     </plurals>
+    <string name="cloud_pikpak_token">PikPak 个人访问令牌（可选）</string>
+    <string name="cloud_pikpak_token_hint">使用只读令牌核验 GCID 和读取预览</string>
+    <string name="cloud_free_space_custom_days">自定义保留天数</string>
+    <string name="cloud_free_space_days_range">保留天数（1–365）</string>
+    <string name="cloud_policy_apply">应用</string>
+    <string name="cloud_policy_cancel">取消</string>
 </resources>

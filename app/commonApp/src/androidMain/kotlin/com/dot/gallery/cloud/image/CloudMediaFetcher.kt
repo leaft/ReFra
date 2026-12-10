@@ -33,6 +33,7 @@ import okhttp3.Request
 import com.dot.gallery.cloud.offline.CloudCacheInterceptor
 import com.dot.gallery.core.presentation.util.add
 import com.dot.gallery.cloud.offline.CloudMediaCache
+import com.dot.gallery.cloud.offline.OfflineModeManager
 import com.dot.gallery.cloud.core.ProviderRegistry
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -58,6 +59,13 @@ class CloudMediaFetcher private constructor(
 
     override suspend fun fetch(): Result<FetchResult> = withContext(Dispatchers.IO) {
         try {
+            if (typeParam == null && (sizeParam == "preview" || sizeParam == "thumbnail")) {
+                pinnedCloudPreview(providerType, configId, remoteId, sizeParam)?.let { preview ->
+                    return@withContext Result.success(
+                        FetchResult(ByteArrayDataSource(preview.bytes, DataFrom.LOCAL), preview.contentType)
+                    )
+                }
+            }
             val registry = CloudFetcherRegistryHolder.registry
                 ?: return@withContext Result.failure(IllegalStateException("ProviderRegistry not available"))
 
@@ -66,6 +74,16 @@ class CloudMediaFetcher private constructor(
             val provider = awaitInitializedRemoteProvider(registry, providerType, configId)
                 ?: return@withContext Result.failure(IllegalStateException("No remote provider for $providerType"))
 
+            if (typeParam == null && (sizeParam == "preview" || sizeParam == "thumbnail") &&
+                CloudFetcherRegistryHolder.offlineModeManager?.effectiveOfflineNow != true
+            ) {
+                val size = if (sizeParam == "thumbnail") ThumbnailSize.THUMBNAIL else ThumbnailSize.PREVIEW
+                provider.loadServerPreview(remoteId, size)?.let { preview ->
+                    return@withContext Result.success(
+                        FetchResult(ByteArrayDataSource(preview.bytes, DataFrom.NETWORK), preview.contentType)
+                    )
+                }
+            }
             val url = when (typeParam) {
                 "person" -> {
                     (provider as? PeopleCapableProvider)?.getPersonThumbnailUrl(remoteId)
@@ -181,6 +199,29 @@ object CloudFetcherRegistryHolder {
 
     @Volatile
     var okHttpClient: OkHttpClient? = null
+
+    @Volatile
+    var mediaCache: CloudMediaCache? = null
+
+    @Volatile
+    var offlineModeManager: OfflineModeManager? = null
+}
+
+internal fun pinnedCloudPreview(
+    type: ProviderType, configId: Long, remoteId: String, variant: String
+): com.dot.gallery.cloud.core.capabilities.CloudPreview? {
+    val cache = CloudFetcherRegistryHolder.mediaCache ?: return null
+    val requested = cache.keyFor(type, configId, remoteId, variant)
+    val key = when {
+        cache.isPinned(requested) -> requested
+        variant == "thumbnail" -> cache.keyFor(type, configId, remoteId, "preview")
+        else -> return null
+    }
+    if (!cache.isPinned(key)) return null
+    val file = cache.get(key)?.takeIf { it.length() in 1..1_500_000 } ?: return null
+    return runCatching {
+        com.dot.gallery.cloud.core.capabilities.CloudPreview(file.readBytes(), cache.contentTypeFor(key) ?: "image/jpeg")
+    }.getOrNull()
 }
 
 /**

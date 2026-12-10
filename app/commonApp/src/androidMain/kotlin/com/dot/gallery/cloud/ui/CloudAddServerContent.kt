@@ -47,6 +47,8 @@ import com.dot.gallery.core.ui.components.SettingsItem
 import com.github.panpf.sketch.AsyncImage
 import com.dot.gallery.generated.resources.cloud_add_provider
 import com.dot.gallery.generated.resources.cloud_api_key
+import com.dot.gallery.generated.resources.cloud_pikpak_token
+import com.dot.gallery.generated.resources.cloud_pikpak_token_hint
 import com.dot.gallery.generated.resources.cloud_back
 import com.dot.gallery.generated.resources.cloud_connect
 import com.dot.gallery.generated.resources.cloud_wizard_review_note
@@ -108,6 +110,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.dot.gallery.cloud.core.auth.InteractiveAuthErrorKind
+import com.dot.gallery.cloud.core.ProviderType
 import com.dot.gallery.cloud.ui.descriptor.CredentialField
 import com.dot.gallery.cloud.ui.descriptor.CredentialFieldKind
 import com.dot.gallery.cloud.ui.descriptor.CredentialValues
@@ -726,6 +729,22 @@ private fun CredentialsStep(
                 }
                 Spacer(Modifier.height(16.dp))
                 CredentialTextField(field = field, value = value, onValueChange = onValueChange)
+            }
+            val davHost = android.net.Uri.parse(state.serverUrl)
+            if (descriptor.providerType == ProviderType.WEBDAV && davHost.scheme == "https" &&
+                davHost.host in setOf("dav.pikpak.ai", "dav.mypikpak.com")
+            ) {
+                Spacer(Modifier.height(16.dp))
+                CredentialTextField(
+                    field = CredentialField(
+                        kind = CredentialFieldKind.API_KEY,
+                        labelRes = Res.string.cloud_pikpak_token,
+                        hintRes = Res.string.cloud_pikpak_token_hint,
+                        isSecret = true
+                    ),
+                    value = state.apiKey,
+                    onValueChange = actions.updateApiKey
+                )
             }
             Spacer(Modifier.height(16.dp))
             WizardWideButton(

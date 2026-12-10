@@ -93,7 +93,12 @@ object CloudMediaStoreWriter {
      * MediaStore row and returns its content URI, or null on failure. A failed write
      * cleans up the pending row so no phantom entries are left behind.
      */
-    suspend fun write(context: Context, source: Uri, request: Request): Uri? =
+    suspend fun write(
+        context: Context,
+        source: Uri,
+        request: Request,
+        beforePublish: suspend (Uri) -> Unit = {}
+    ): Uri? =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val isVideo = request.mimeType.startsWith("video/")
@@ -127,20 +132,26 @@ object CloudMediaStoreWriter {
 
             val insertUri = resolver.insert(collection, values) ?: return@withContext null
             try {
-                resolver.openOutputStream(insertUri)?.use { output ->
-                    resolver.openInputStream(source)?.use { input ->
-                        input.copyTo(output)
-                    }
-                } ?: throw java.io.IOException("Could not open download streams")
+                val output = resolver.openOutputStream(insertUri)
+                    ?: throw java.io.IOException("Could not open the download destination")
+                output.use { stream ->
+                    val input = resolver.openInputStream(source)
+                        ?: throw java.io.IOException("Could not open the download source")
+                    input.use { it.copyTo(stream) }
+                }
+                beforePublish(insertUri)
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     values.clear()
                     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(insertUri, values, null, null)
+                    if (resolver.update(insertUri, values, null, null) == 0) {
+                        throw java.io.IOException("Could not publish the downloaded file")
+                    }
                 }
                 insertUri
             } catch (e: Exception) {
                 runCatching { resolver.delete(insertUri, null, null) }
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 null
             }
         }

@@ -55,6 +55,16 @@ interface SyncCapableProvider : MediaCapabilityProvider {
         contentHash: String
     ): Result<Boolean> = bulkUploadCheck(listOf(contentHash)).map { it["0"] == true }
 
+    /** Start a new verification pass so an earlier cached listing cannot authorize cleanup. */
+    fun beginLocalCleanupVerification() {}
+
+    /** Called only after verifying the matching remote content. */
+    suspend fun preservePreviewBeforeLocalRemoval(
+        localMedia: Media,
+        targetPath: String?,
+        contentHash: String
+    ): Boolean = true
+
     fun deterministicRemoteId(localMedia: Media, targetPath: String?): String? = null
     fun verifiedRemoteId(contentHash: String): String? = null
 

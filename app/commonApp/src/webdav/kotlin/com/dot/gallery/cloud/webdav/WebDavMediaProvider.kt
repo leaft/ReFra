@@ -7,6 +7,9 @@ package com.dot.gallery.cloud.webdav
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.SystemClock
+import android.util.Size
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.LruCache
@@ -30,6 +33,7 @@ import com.dot.gallery.cloud.core.capabilities.RemoteAlbumCopyResult
 import com.dot.gallery.cloud.core.capabilities.RemoteAlbumCopyState
 import com.dot.gallery.cloud.core.capabilities.RemoteAlbumWriteProvider
 import com.dot.gallery.cloud.core.capabilities.RemoteMediaProvider
+import com.dot.gallery.cloud.core.capabilities.CloudPreview
 import com.dot.gallery.cloud.core.capabilities.RemoteNameConflictPolicy
 import com.dot.gallery.cloud.core.capabilities.ShareLinkCapableProvider
 import com.dot.gallery.cloud.core.capabilities.SyncDelta
@@ -83,6 +87,10 @@ import com.dot.gallery.cloud.image.RangeBlockReader
 import com.dot.gallery.cloud.image.RangeBudgetExceededException
 import com.dot.gallery.cloud.image.RemoteVideoDataSource
 import com.dot.gallery.cloud.image.firstAvailableVideoFrame
+import com.dot.gallery.cloud.offline.CloudMediaCache
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import com.dot.gallery.core.logging.printDebug
 import com.dot.gallery.core.logging.printInfo
 import com.dot.gallery.core.logging.printWarn
@@ -164,6 +172,14 @@ open class WebDavMediaProvider(
     private var currentConfig: CloudServerConfig? = null
     private var session: WebDavSession? = null
     private val webDavClient: WebDavClient? get() = session?.webDavClient
+    private val pageScanMutex = Mutex()
+    private val pageScans = ConcurrentHashMap<List<String>, LibraryPageScan>()
+    private data class PikPakSession(val api: PikPakApi, val index: PikPakDirectoryIndex)
+    @Volatile
+    private var pikPak: PikPakSession? = null
+    private val pikPakDigestCache by lazy { PikPakDigestCache(context) }
+    private val mediaCache by lazy { CloudMediaCache(context) }
+    private val pikPakUploadLocks = List(32) { Mutex() }
     private val checksumMutex = Mutex()
     private val copyMutex = Mutex()
     private val remoteChecksumCache = ConcurrentHashMap<String, CachedRemoteChecksum>()
@@ -181,6 +197,9 @@ open class WebDavMediaProvider(
         val revision: String,
         val hash: String
     )
+
+    override val maxConcurrentUploads: Int
+        get() = if (pikPak == null) 1 else 3
 
     override val isAvailable: Boolean
         get() = currentConfig != null && _connectionState.value == ConnectionState.CONNECTED
@@ -200,11 +219,14 @@ open class WebDavMediaProvider(
         _connectionState.value = ConnectionState.DISCONNECTED
         currentConfig = null
         session = null
+        pikPak = null
+        pageScans.clear()
         remoteChecksumCache.clear()
     }
 
     override fun configure(config: CloudServerConfig) {
         currentConfig = config
+        pageScans.clear()
         remoteChecksumCache.clear()
         val baseUrl = config.serverUrl.trimEnd('/')
         val username = config.username ?: ""
@@ -215,7 +237,22 @@ open class WebDavMediaProvider(
             requestPhotoCaptureTime = WebDavFeatureKey.PHOTO_CAPTURE_TIME in dialect.features
         )
         session = WebDavSession(context, okHttp, baseUrl, username, password, config, client)
+        pikPak = pikPakApi(config)?.let { api ->
+            PikPakSession(api, PikPakDirectoryIndex(api::list, SystemClock::elapsedRealtime))
+        }
         printDebug("${dialect.displayName}Provider: Configured with server $baseUrl")
+    }
+
+    private fun pikPakApi(config: CloudServerConfig): PikPakApi? {
+        if (config.providerType != ProviderType.WEBDAV ||
+            !isPikPakWebDavUrl(config.serverUrl.toHttpUrlOrNull())
+        ) return null
+        val token = config.apiKey?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val client = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+        return PikPakApi(client, token)
     }
 
     // === Auth ===
@@ -235,6 +272,7 @@ open class WebDavMediaProvider(
                     config.password ?: "", config, client
                 )
                 client.checkConnection()
+                pikPakApi(config)?.list("")
                 Result.success(dialect.serverInfo(tempSession))
             } catch (e: Exception) {
                 Result.failure(e.toConnectionException())
@@ -274,7 +312,7 @@ open class WebDavMediaProvider(
             val configId = currentConfig?.id ?: 0L
             val roots = libraryRoots(configId)
             if (page == 0) pruneOutsideLibrary(configId, roots)
-            val scan = scanLibrary(client, roots)
+            val scan = libraryPageScan(client, roots, continuing = page != 0)
             if (shouldReconcileWebDavScan(page, configId, scan.complete)) {
                 val pruned = cloudMediaDao.deleteMissingRemoteMedia(
                     configId,
@@ -400,7 +438,7 @@ open class WebDavMediaProvider(
         try {
             val client = webDavClient ?: throw IllegalStateException("Not configured")
             val configId = currentConfig?.id ?: 0L
-            val mediaFiles = scanMediaFiles(client, albumId).files
+            val mediaFiles = scanLibrary(client, listOf(albumId)).files
             emit(Resource.Success(mediaFiles.map { it.toCloudMediaEntity(configId) }))
         } catch (e: CancellationException) {
             // The consumer cancelled (e.g. a `first()`/`take()` prefetch). Re-throw so the
@@ -504,6 +542,23 @@ open class WebDavMediaProvider(
         // string instead. Images always resolve a preview URL above.
         return if (isVideoPath(remotePath)) "" else getOriginalUrl(remoteId)
     }
+
+    override suspend fun loadServerPreview(remoteId: String, size: ThumbnailSize): CloudPreview? =
+        withContext(Dispatchers.IO) {
+            val native = pikPak ?: return@withContext null
+            try {
+                val url = native.index.atPath(resolveRemotePath(remoteId))
+                    ?.thumbnailUrl?.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return@withContext null
+                val bytes = native.api.preview(url) ?: return@withContext null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    CloudPreview(bytes, bounds.outMimeType ?: "image/jpeg")
+                } else null
+            } catch (_: IOException) {
+                null
+            }
+        }
 
     override fun getOriginalUrl(remoteId: String): String =
         webDavClient?.getDownloadUrl(resolveRemotePath(remoteId)) ?: ""
@@ -651,7 +706,8 @@ open class WebDavMediaProvider(
     // === Sync ===
 
     override fun deterministicRemoteId(localMedia: Media, targetPath: String?): String =
-        (targetPath?.trimEnd('/') ?: dialect.defaultUploadFolder) + "/${localMedia.label}"
+        ((targetPath?.trimEnd('/') ?: dialect.defaultUploadFolder) + "/${localMedia.label}")
+            .let { if (pikPak != null) it.trimStart('/') else it }
 
     override suspend fun uploadAsset(localMedia: Media, targetPath: String?): Result<CloudMediaEntity> =
         withContext(Dispatchers.IO) {
@@ -663,13 +719,16 @@ open class WebDavMediaProvider(
                 val fileName = localMedia.label
                 val remotePath = deterministicRemoteId(localMedia, targetPath)
                 val mimeType = localMedia.mimeType
-                val tempFile = File(context.cacheDir, "wd_upload_${System.currentTimeMillis()}_$fileName")
+                val tempFile = File.createTempFile("wd_upload_", null, context.cacheDir)
                 try {
                     inputStream.use { i -> tempFile.outputStream().use { o -> i.copyTo(o) } }
-                    // Servers reject a PUT into a missing collection (often 403/409), so
-                    // create the target folder chain before uploading.
-                    client.ensureParentCollections(remotePath)
-                    client.upload(remotePath, tempFile, mimeType)
+                    val native = pikPak
+                    if (native == null) {
+                        client.ensureParentCollections(remotePath)
+                        client.upload(remotePath, tempFile, mimeType)
+                    } else {
+                        uploadToPikPak(native, client, remotePath, tempFile, mimeType)
+                    }
                     val entity = CloudMediaEntity(
                         remoteId = remotePath,
                         providerType = dialect.providerType,
@@ -688,10 +747,28 @@ open class WebDavMediaProvider(
                 } finally {
                     tempFile.delete()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
         }
+
+    private suspend fun uploadToPikPak(
+        native: PikPakSession,
+        webDav: WebDavClient,
+        path: String,
+        file: File,
+        mimeType: String
+    ) = pikPakUploadLocks[(path.hashCode() and Int.MAX_VALUE) % pikPakUploadLocks.size].withLock {
+        val gcid = runInterruptible { file.inputStream().use { pikPakGcid(it, file.length()) } }
+        ensurePikPakBackup(native.index, path, file.length(), gcid) {
+            runInterruptible {
+                webDav.ensureParentCollections(path)
+                webDav.upload(path, file, mimeType, overwrite = false)
+            }
+        }
+    }
 
     override suspend fun copyToAlbum(
         media: Media,
@@ -833,17 +910,27 @@ open class WebDavMediaProvider(
             // can prune vanished files; an incomplete scan must not prune (see AGENTS.md).
             val roots = libraryRoots(configId)
             pruneOutsideLibrary(configId, roots)
-            val scan = scanLibrary(client, roots)
+            val backupOnly = pikPak != null && timestamp > 0 && !reconcileIndex && roots == listOf("")
+            val scanRoots = if (backupOnly) {
+                val config = configDao.getById(configId)
+                    ?: return Result.success(SyncDelta(items = emptyList()))
+                val prefs = uploadPrefDao.getEnabledByConfigList(configId)
+                if (prefs.isEmpty()) return Result.success(SyncDelta(items = emptyList()))
+                cloudLibraryRoots(CloudLibraryScope.BackupFolders, config, prefs, dialect.defaultUploadFolder)
+            } else roots
+            val scan = libraryPageScan(client, scanRoots, continuing = false)
             Result.success(
                 SyncDelta(
                     items = scan.files.map { it.toCloudMediaEntity(configId) },
-                    completeRemoteIds = if (scan.complete) {
+                    completeRemoteIds = if (!backupOnly && scan.complete) {
                         scan.files.map { client.relativePath(it.href) }
                     } else {
                         null
                     }
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -861,6 +948,32 @@ open class WebDavMediaProvider(
             val client = webDavClient ?: throw IllegalStateException("Not configured")
             val configId = currentConfig?.id ?: throw IllegalStateException("Not configured")
             val remotePath = deterministicRemoteId(localMedia, targetPath)
+            val native = pikPak
+            if (native != null) {
+                val item = native.index.atPath(remotePath) ?: return@withContext Result.success(false)
+                if (item.size != localMedia.size || item.gcid.isNullOrBlank() ||
+                    item.phase != "PHASE_TYPE_COMPLETE"
+                ) return@withContext Result.success(false)
+                val gcid = localPikPakGcid(localMedia, contentHash)
+                val verified = item.matches(localMedia.size, gcid)
+                if (verified && cloudMediaDao.updateContentHash(remotePath, dialect.providerType, configId, contentHash) == 0) {
+                    cloudMediaDao.insertAll(listOf(
+                        CloudMediaEntity(
+                            remoteId = remotePath,
+                            providerType = providerType,
+                            serverConfigId = configId,
+                            label = item.name,
+                            path = remotePath,
+                            relativePath = remotePath.substringBeforeLast('/', ""),
+                            mimeType = localMedia.mimeType,
+                            timestamp = localMedia.timestamp * 1000,
+                            size = localMedia.size,
+                            contentHash = contentHash
+                        )
+                    ))
+                }
+                return@withContext Result.success(verified)
+            }
             val resource = client.propFind(remotePath, depth = 0).firstOrNull()
                 ?.takeUnless { it.isCollection }
                 ?: return@withContext Result.success(false)
@@ -890,6 +1003,68 @@ open class WebDavMediaProvider(
         }
     }
 
+    private suspend fun localPikPakGcid(media: Media, sha1: String): String {
+        pikPakDigestCache.get(sha1, media.size)?.let { return it }
+        val coroutine = currentCoroutineContext()
+        val gcid = runInterruptible {
+            val input = context.contentResolver.openInputStream(media.getUri())
+                ?: throw IOException("Cannot read the local file for GCID")
+            input.use { pikPakGcid(it, media.size, sha1) { coroutine.ensureActive() } }
+        }
+        pikPakDigestCache.put(sha1, media.size, gcid)
+        return gcid
+    }
+
+    override fun beginLocalCleanupVerification() {
+        pikPak?.index?.invalidate()
+    }
+
+    override suspend fun preservePreviewBeforeLocalRemoval(
+        localMedia: Media,
+        targetPath: String?,
+        contentHash: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val native = pikPak ?: return@withContext true
+        val configId = currentConfig?.id ?: return@withContext false
+        val path = deterministicRemoteId(localMedia, targetPath)
+        val item = native.index.atPath(path) ?: return@withContext false
+        if (!item.matches(localMedia.size, localPikPakGcid(localMedia, contentHash))) {
+            return@withContext false
+        }
+        val cloudImage = try {
+            item.thumbnailUrl?.toHttpUrlOrNull()?.takeIf { it.isHttps }?.let { native.api.preview(it) }
+        } catch (_: IOException) {
+            null
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cloudImage?.let { BitmapFactory.decodeByteArray(it, 0, it.size, bounds) }
+        val preview = if (cloudImage != null && maxOf(bounds.outWidth, bounds.outHeight) >= 600) {
+            cloudImage to (bounds.outMimeType ?: "image/jpeg")
+        } else {
+            val bitmap = try {
+                context.contentResolver.loadThumbnail(localMedia.getUri(), Size(640, 640), null)
+            } catch (_: IOException) {
+                null
+            }
+            if (bitmap == null) {
+                if (cloudImage == null || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@withContext false
+                }
+                cloudImage to (bounds.outMimeType ?: "image/jpeg")
+            } else {
+                try {
+                    val bytes = ByteArrayOutputStream()
+                    if (!bitmap.compress(Bitmap.CompressFormat.WEBP, 82, bytes)) return@withContext false
+                    bytes.toByteArray() to "image/webp"
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+        val key = mediaCache.keyFor(providerType, configId, path, "preview")
+        mediaCache.storePinned(key, preview.first, preview.second, replace = true)
+    }
+
     /**
      * Plain WebDAV has no content-hash index, so an asset is "already uploaded" when a
      * file with the same name (and matching size, when the server reports it) already
@@ -900,6 +1075,10 @@ open class WebDavMediaProvider(
     override suspend fun remoteExists(localMedia: Media, targetPath: String?): Boolean =
         withContext(Dispatchers.IO) {
             try {
+                val native = pikPak
+                if (native != null) return@withContext native.index.atPath(
+                    deterministicRemoteId(localMedia, targetPath)
+                ) != null
                 val client = webDavClient ?: return@withContext false
                 val remotePath = deterministicRemoteId(localMedia, targetPath)
                 val resource = runCatching { client.propFind(remotePath, depth = 0) }
@@ -982,40 +1161,27 @@ open class WebDavMediaProvider(
     private fun isVideoPath(path: String): Boolean =
         path.substringAfterLast('.', "").lowercase() in videoExtensions
 
-    private data class WebDavMediaScan(
-        val files: List<WebDavResource>,
-        val complete: Boolean
+    private data class LibraryPageScan(
+        val client: WebDavClient,
+        val scan: WebDavMediaScan,
+        val atMs: Long
     )
 
-    private fun scanMediaFiles(client: WebDavClient, path: String, depth: Int = 0): WebDavMediaScan {
-        if (depth > 3) return WebDavMediaScan(emptyList(), false)
-        return try {
-            val files = mutableListOf<WebDavResource>()
-            var complete = true
-            client.propFind(path, depth = 1).drop(1).forEach { resource ->
-                if (resource.isCollection) {
-                    val subPath = client.relativePath(resource.href)
-                    if (subPath.isNotBlank()) {
-                        val nested = scanMediaFiles(client, subPath, depth + 1)
-                        files += nested.files
-                        complete = complete && nested.complete
-                    }
-                } else {
-                    val ext = resource.displayName.substringAfterLast('.', "").lowercase()
-                    if (ext in mediaExtensions) files += resource
-                }
+    private suspend fun libraryPageScan(
+        client: WebDavClient,
+        roots: List<String>,
+        continuing: Boolean
+    ): WebDavMediaScan = pageScanMutex.withLock {
+        val maxAgeMs = if (continuing) 600_000L else 2_000L
+        val now = SystemClock.elapsedRealtime()
+        pageScans.entries.removeIf { now - it.value.atMs >= 600_000L }
+        val snapshot = pageScans[roots]?.takeIf {
+            it.client === client && now - it.atMs < maxAgeMs
+        }
+        snapshot?.scan ?: runInterruptible(Dispatchers.IO) { scanLibrary(client, roots) }.also {
+            if (webDavClient === client) {
+                pageScans[roots] = LibraryPageScan(client, it, SystemClock.elapsedRealtime())
             }
-            WebDavMediaScan(files, complete)
-        } catch (e: Exception) {
-            printWarn(
-                "cloud.sync",
-                "${dialect.displayName} folder scan failed",
-                mapOf(
-                    "path" to path,
-                    "error" to (e.message ?: e.javaClass.simpleName)
-                )
-            )
-            WebDavMediaScan(emptyList(), false)
         }
     }
 
@@ -1037,16 +1203,28 @@ open class WebDavMediaProvider(
         )
     }
 
-    private fun scanLibrary(client: WebDavClient, roots: List<String>): WebDavMediaScan {
-        val files = mutableListOf<WebDavResource>()
-        var complete = true
-        for (root in roots) {
-            val scan = scanMediaFiles(client, root)
-            files += scan.files
-            complete = complete && scan.complete
-        }
-        return WebDavMediaScan(files.distinctBy { it.href }, complete)
-    }
+    private fun scanLibrary(client: WebDavClient, roots: List<String>): WebDavMediaScan =
+        walkWebDavLibrary(
+            roots = roots,
+            relativePath = client::relativePath,
+            isMedia = { resource ->
+                resource.displayName.substringAfterLast('.', "").lowercase() in mediaExtensions
+            },
+            loadFolder = { path ->
+                if (Thread.currentThread().isInterrupted) throw CancellationException("WebDAV scan cancelled")
+                try {
+                    client.propFind(path, depth = 1)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    printWarn(
+                        "cloud.sync", "${dialect.displayName} folder scan failed",
+                        mapOf("path" to path, "error" to (e.message ?: e.javaClass.simpleName))
+                    )
+                    null
+                }
+            }
+        )
 
     /**
      * Drops cached rows outside the configured library roots. Works on stored

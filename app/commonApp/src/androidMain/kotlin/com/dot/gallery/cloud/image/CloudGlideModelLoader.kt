@@ -142,6 +142,17 @@ private class CloudProviderResolvingFetcher(
 
     override fun loadData(priority: Priority, callback: DataFetcher.DataCallback<in InputStream>) {
         scope.launch {
+            val previewSize = if (parsed.typeParam == null) when (effectiveSize) {
+                "thumbnail" -> ThumbnailSize.THUMBNAIL
+                "preview" -> ThumbnailSize.PREVIEW
+                else -> null
+            } else null
+            if (previewSize != null) {
+                pinnedCloudPreview(parsed.providerType, parsed.configId, parsed.remoteId, effectiveSize)?.let { preview ->
+                    if (isActive) callback.onDataReady(preview.bytes.inputStream())
+                    return@launch
+                }
+            }
             val provider = awaitInitializedRemoteProvider(
                 registry,
                 parsed.providerType,
@@ -160,6 +171,14 @@ private class CloudProviderResolvingFetcher(
                     IllegalStateException("Cloud provider did not initialize for ${parsed.providerType}/${parsed.configId}")
                 )
                 return@launch
+            }
+            if (previewSize != null &&
+                CloudFetcherRegistryHolder.offlineModeManager?.effectiveOfflineNow != true
+            ) {
+                provider.loadServerPreview(parsed.remoteId, previewSize)?.let { preview ->
+                    if (isActive) callback.onDataReady(preview.bytes.inputStream())
+                    return@launch
+                }
             }
             val fetcher = createCloudDataFetcher(provider, parsed, effectiveSize)
             if (fetcher == null) {

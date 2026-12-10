@@ -5,6 +5,7 @@
 
 package com.dot.gallery.cloud.ui.backup
 
+import com.dot.gallery.cloud.sync.LocalBackupDigest
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -30,8 +31,6 @@ import com.dot.gallery.domain.util.getUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +38,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
 import javax.inject.Inject
 import com.dot.gallery.cloud.core.matches
 import com.dot.gallery.core.util.or
@@ -269,17 +267,7 @@ class UploadDetailsViewModel @Inject constructor(
 
     private suspend fun computeSha1(media: Media): String? {
         return try {
-            context.contentResolver.openInputStream(media.getUri())?.use { input ->
-                val digest = MessageDigest.getInstance("SHA-1")
-                val buffer = ByteArray(8192)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    digest.update(buffer, 0, read)
-                }
-                digest.digest().joinToString("") { "%02x".format(it) }
-            }
+            LocalBackupDigest.sha1(context, media)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

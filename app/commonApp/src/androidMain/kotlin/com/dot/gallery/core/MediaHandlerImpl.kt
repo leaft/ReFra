@@ -13,12 +13,14 @@ import androidx.compose.runtime.compositionLocalOf
 import dev.brewkits.kmpworkmanager.background.domain.BackgroundTaskScheduler
 import com.dot.gallery.cloud.core.CloudUri
 import com.dot.gallery.cloud.core.ProviderType
+import com.dot.gallery.cloud.core.SyncState
 import com.dot.gallery.cloud.core.remoteTrashPermitted
 import com.dot.gallery.cloud.core.capabilities.RemoteMediaProvider
 import com.dot.gallery.cloud.core.capabilities.SyncCapableProvider
 import com.dot.gallery.data.dao.CloudMediaDao
 import com.dot.gallery.data.dao.CloudServerConfigDao
 import com.dot.gallery.cloud.sync.CloudMediaStoreWriter
+import com.dot.gallery.cloud.sync.protectCloudDownload
 import com.dot.gallery.core.decoder.format.ImageReencoder
 import com.dot.gallery.core.metadata.MetadataCategory
 import com.dot.gallery.core.metadata.MetadataSaveMode
@@ -371,11 +373,19 @@ class MediaHandlerImpl @Inject constructor(
                         displayName = media.label,
                         mimeType = media.mimeType,
                         relativeSubPath = subPath,
-                        fallbackSubPath = accountLabel
-                    )
+                        fallbackSubPath = accountLabel,
+                        takenTimestamp = entity?.takenTimestamp
+                    ),
+                    beforePublish = { uri -> protectCloudDownload(context, uri) }
                 )
+                CloudMediaStoreWriter.deleteSource(context, cacheUri)
                 if (insertUri != null) {
-                    CloudMediaStoreWriter.deleteSource(context, cacheUri)
+                    if (entity != null && entity.localCopyPath.isBlank()) {
+                        cloudMediaDao.updateLocalCopy(
+                            remoteId, providerType, configId, insertUri.toString(), SyncState.SYNCED,
+                            appOwned = false
+                        )
+                    }
                     successCount++
                 }
             }
