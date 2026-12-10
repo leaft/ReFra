@@ -25,7 +25,11 @@ import com.dot.gallery.data.entity.CloudMediaTagEntity
 import com.dot.gallery.data.entity.CloudTagEntity
 import com.dot.gallery.cloud.data.repository.CloudRepository
 import com.dot.gallery.cloud.sync.CloudCellularPolicy
+import com.dot.gallery.cloud.sync.applyCloudSyncDelta
+import com.dot.gallery.cloud.sync.shouldPrefetchCloudIndexOnStartup
 import com.dot.gallery.cloud.sync.shouldStartCloudIndex
+import com.dot.gallery.data.dao.SyncStateDao
+import com.dot.gallery.data.entity.SyncStateEntity
 import com.dot.gallery.core.Resource
 import com.dot.gallery.data.entity.SmartScanFeature
 import kotlinx.coroutines.CancellationException
@@ -118,6 +122,7 @@ class CloudProviderInitializer @Inject constructor(
     private val providerFactories: Set<@JvmSuppressWildcards ProviderInstanceFactory> = emptySet(),
     private val registry: ProviderRegistry,
     private val configDao: CloudServerConfigDao,
+    private val syncStateDao: SyncStateDao,
     private val credentialEncryptor: CredentialEncryptor,
     private val cloudMediaDao: CloudMediaDao,
     private val cloudTagDao: CloudTagDao,
@@ -154,7 +159,12 @@ class CloudProviderInitializer @Inject constructor(
      * Runs for BOTH startup auto-auth and runtime account registration so a freshly added
      * account populates immediately instead of only after the next app start.
      */
-    private fun prefetchProviderData(provider: RemoteMediaProvider, label: String, configId: Long) {
+    private fun prefetchProviderData(
+        provider: RemoteMediaProvider,
+        label: String,
+        configId: Long,
+        reuseCompletedIndex: Boolean = false
+    ) {
         prefetchScope.launch {
             if (!shouldStartCloudIndex(offlineModeManager.effectiveOfflineNow)) return@launch
             val config = configDao.getById(configId) ?: return@launch
@@ -163,6 +173,12 @@ class CloudProviderInitializer @Inject constructor(
                     ?.isActiveNetworkMetered == true
             }.getOrDefault(false)
             if (isMetered && !CloudCellularPolicy.allowsSync(config)) return@launch
+            val previousIndexState = if (provider is BatchedCloudIndexProvider) {
+                syncStateDao.get(config.providerType, configId)
+            } else null
+            if (reuseCompletedIndex && !shouldPrefetchCloudIndexOnStartup(config.providerType, previousIndexState?.lastSyncCursor)) {
+                return@launch
+            }
             indexProgressManager.start(configId, label)
             try {
                 val previousSmartFeatureRevisions = cloudMediaDao.getSmartFeatureRevisions(configId)
@@ -171,11 +187,23 @@ class CloudProviderInitializer @Inject constructor(
                     indexProgressManager.update(configId, count, label)
                 }
                 val total = if (provider is BatchedCloudIndexProvider) {
+                    val startedAt = System.currentTimeMillis()
                     var indexedCount = 0
-                    provider.getBatchedSyncDelta(timestamp = 0L, reconcileIndex = true) { items ->
+                    val delta = provider.getBatchedSyncDelta(timestamp = 0L, reconcileIndex = true) { items ->
                         indexedCount += items.size
                         savePage(items, indexedCount)
-                    }.getOrThrow().appliedItemCount
+                    }.getOrThrow()
+                    applyCloudSyncDelta(context, cloudMediaDao, config, delta)
+                    val state = syncStateDao.get(config.providerType, configId)
+                        ?: SyncStateEntity(providerType = config.providerType, serverConfigId = configId)
+                    if (state.lastSyncTimestamp <= startedAt) {
+                        syncStateDao.upsert(state.copy(
+                            lastSyncTimestamp = startedAt,
+                            lastSyncCursor = startedAt.toString(),
+                            lastError = null
+                        ))
+                    }
+                    delta.appliedItemCount
                 } else {
                     fetchAllCloudIndexPages(
                         pageSize = PREFETCH_PAGE_SIZE,
@@ -284,7 +312,7 @@ class CloudProviderInitializer @Inject constructor(
     suspend fun registerAccount(configId: Long): Result<Unit> =
         accountMutex(configId).withLock { registerAccountUnlocked(configId) }
 
-    private suspend fun registerAccountUnlocked(configId: Long): Result<Unit> {
+    private suspend fun registerAccountUnlocked(configId: Long, reuseCompletedIndex: Boolean = false): Result<Unit> {
         val entity = configDao.getById(configId)
             ?: return Result.failure(IllegalArgumentException("Cloud account not found"))
         if (!entity.isActive) return Result.failure(IllegalStateException("Cloud account is inactive"))
@@ -308,7 +336,12 @@ class CloudProviderInitializer @Inject constructor(
             registry.updateConnectionState(entity.id, ConnectionState.CONNECTED)
             configDao.updateLastConnected(entity.id, System.currentTimeMillis())
             cloudRepository.notifyProviderConnected(entity.providerType, ConnectionState.CONNECTED)
-            prefetchProviderData(provider, entity.displayName.ifBlank { entity.providerType.displayName }, entity.id)
+            prefetchProviderData(
+                provider,
+                entity.displayName.ifBlank { entity.providerType.displayName },
+                entity.id,
+                reuseCompletedIndex
+            )
             transientFailureConfigIds.remove(entity.id)
             printDebug("CloudProviderInitializer: Registered account ${entity.providerType} #${entity.id}")
             Result.success(Unit)
@@ -370,7 +403,12 @@ class CloudProviderInitializer @Inject constructor(
                     cloudRepository.notifyProviderConnected(entity.providerType, ConnectionState.CONNECTED)
                     printDebug("CloudProviderInitializer: Auto-authenticated ${entity.providerType} #${entity.id} with ${resolved.serverUrl}")
                     // Proactive cache: fetch fresh data from network in parallel (non-blocking).
-                    prefetchProviderData(provider, entity.displayName.ifBlank { entity.providerType.displayName }, entity.id)
+                    prefetchProviderData(
+                        provider,
+                        entity.displayName.ifBlank { entity.providerType.displayName },
+                        entity.id,
+                        reuseCompletedIndex = true
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -386,7 +424,7 @@ class CloudProviderInitializer @Inject constructor(
         transientFailureConfigIds.toList().forEach { configId ->
             accountMutex(configId).withLock {
                 if (!transientFailureConfigIds.remove(configId)) return@withLock
-                val result = registerAccountUnlocked(configId)
+                val result = registerAccountUnlocked(configId, reuseCompletedIndex = true)
                 if (result.exceptionOrNull()?.isRetryableCloudAuthenticationFailure() == true) {
                     transientFailureConfigIds.add(configId)
                 }

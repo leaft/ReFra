@@ -501,12 +501,14 @@ class CloudRepositoryImpl @Inject constructor(
         return provider.getSyncDelta(timestamp, reconcileIndex)
     }
 
-    override suspend fun syncAllRemoteChanges(): Result<Int> = runCatching {
+    override suspend fun syncAllRemoteChanges(includePikPak: Boolean): Result<Int> = runCatching {
         var changed = 0
         // Pull-to-refresh is a user-initiated "give me everything now" — every active
         // account reconciles its full index (reconcileIndex = true) so remote adds,
         // edits AND deletions land in one pass, not on the periodic cadence.
-        val configs = configDao.getAll().first().filter { it.isActive }
+        val configs = configDao.getAll().first().filter {
+            it.isActive && (includePikPak || it.providerType != ProviderType.PIKPAK_RCLONE)
+        }
         for (config in configs) {
             val provider = registry.getByConfigId(config.id) as? RemoteMediaProvider ?: continue
             if (!provider.isAvailable) continue
@@ -787,11 +789,15 @@ class CloudRepositoryImpl @Inject constructor(
     override fun getCachedMediaByProvider(type: ProviderType): Flow<List<CloudMediaEntity>> =
         cloudMediaDao.getByProvider(type)
 
-    override suspend fun clearCache(type: ProviderType) =
+    override suspend fun clearCache(type: ProviderType) {
+        if (type == ProviderType.PIKPAK_RCLONE) syncStateDao.deleteByProvider(type)
         cloudMediaDao.deleteByProvider(type)
+    }
 
-    override suspend fun clearAllCache() =
+    override suspend fun clearAllCache() {
+        syncStateDao.deleteByProvider(ProviderType.PIKPAK_RCLONE)
         cloudMediaDao.deleteAll()
+    }
 
     override fun notifyProviderConnected(type: ProviderType, state: ConnectionState) {
         updateConnectionState(type, state)

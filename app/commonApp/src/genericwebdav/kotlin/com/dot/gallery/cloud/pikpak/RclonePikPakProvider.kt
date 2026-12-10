@@ -8,6 +8,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Size
+import com.dot.gallery.cloud.core.CloudAlbum
 import com.dot.gallery.cloud.core.CloudLibraryScope
 import com.dot.gallery.cloud.core.ThumbnailSize
 import com.dot.gallery.cloud.core.capabilities.BatchedCloudIndexProvider
@@ -22,7 +23,9 @@ import com.dot.gallery.cloud.offline.CloudMediaCache
 import com.dot.gallery.cloud.webdav.PikPakDigestCache
 import com.dot.gallery.cloud.webdav.PikPakItem
 import com.dot.gallery.cloud.webdav.pikPakGcid
+import com.dot.gallery.core.Resource
 import com.dot.gallery.data.dao.CloudMediaDao
+import com.dot.gallery.data.dao.CloudFolderIndexRow
 import com.dot.gallery.data.dao.CloudServerConfigDao
 import com.dot.gallery.data.dao.CloudUploadPrefDao
 import com.dot.gallery.domain.model.Media
@@ -30,14 +33,19 @@ import com.dot.gallery.domain.util.getUri
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 internal class RclonePikPakProvider(
     private val context: Context,
-    cloudMediaDao: CloudMediaDao,
+    private val cloudMediaDao: CloudMediaDao,
     private val configDao: CloudServerConfigDao,
     private val uploadPrefDao: CloudUploadPrefDao,
     private val pikpak: RclonePikPakBackend
@@ -68,6 +76,46 @@ internal class RclonePikPakProvider(
     }
 
     override fun indexPrunesOnBrowse(): Boolean = false
+
+    // Album and member reads reuse the persisted listing after a cold start. Full
+    // enumeration belongs to the bootstrap, sync worker or explicit refresh.
+    override fun getRemoteAlbums(): Flow<Resource<List<CloudAlbum>>> = cachedAlbumRead {
+        val configId = currentConfig?.id ?: 0L
+        val roots = libraryRoots()
+        cloudMediaDao.getCachedFolderIndex(configId)
+            .filter { it.remoteId.isUnderLibraryRoots(roots) }
+            .groupBy { it.remoteId.substringBefore('/', "") }
+            .entries.filter { it.key.isNotEmpty() }.sortedBy { it.key }
+            .map { (path, rows) ->
+                val newest = rows.maxWithOrNull(compareBy<CloudFolderIndexRow> { it.timestamp }.thenBy { it.remoteId })
+                CloudAlbum(
+                    remoteId = path,
+                    providerType = providerType,
+                    serverConfigId = configId,
+                    name = path,
+                    assetCount = rows.size,
+                    thumbnailAssetId = newest?.remoteId
+                )
+            }
+    }
+
+    override fun getRemoteAlbumMedia(albumId: String): Flow<Resource<List<CloudMediaEntity>>> = cachedAlbumRead {
+        val configId = currentConfig?.id ?: 0L
+        val roots = libraryRoots()
+        val prefix = albumId.trim('/').let { if (it.isEmpty()) "" else "$it/" }
+        cloudMediaDao.getCachedFolderMedia(configId, prefix)
+            .filter { it.remoteId.isUnderLibraryRoots(roots) }
+    }
+
+    private fun <T> cachedAlbumRead(load: suspend () -> T): Flow<Resource<T>> =
+        flow<Resource<T>> { emit(Resource.Success(load())) }
+            .catch { e ->
+                if (e is CancellationException) throw e
+                emit(Resource.Error(e.message ?: "Could not read cloud album cache"))
+            }.flowOn(Dispatchers.IO)
+
+    private fun String.isUnderLibraryRoots(roots: List<String>): Boolean =
+        roots.any { it.isEmpty() || startsWith("$it/") }
 
     override suspend fun verifyBackendContent(
         conn: NetFsConnection,

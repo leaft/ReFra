@@ -25,6 +25,7 @@ import com.dot.gallery.cloud.core.capabilities.RemoteMediaProvider
 import com.dot.gallery.cloud.core.capabilities.BatchedCloudIndexProvider
 import com.dot.gallery.cloud.core.capabilities.SyncCapableProvider
 import com.dot.gallery.cloud.core.capabilities.SyncDelta
+import com.dot.gallery.cloud.core.ProviderType
 import com.dot.gallery.data.dao.CloudMediaDao
 import com.dot.gallery.data.dao.CloudMediaLocalState
 import com.dot.gallery.data.dao.CloudServerConfigDao
@@ -49,6 +50,7 @@ class CloudSyncWorker @Inject constructor(
     private val configDao: CloudServerConfigDao,
     private val syncStateDao: SyncStateDao,
     private val cloudMediaDao: CloudMediaDao,
+    private val indexProgressManager: CloudIndexProgressManager,
     private val smartScanScheduler: SmartScanScheduler
 ) : GalleryWorker {
 
@@ -57,8 +59,8 @@ class CloudSyncWorker @Inject constructor(
     override suspend fun doWork(input: WorkInput, env: WorkerEnvironment): WorkerResult {
         printDebug("CloudSyncWorker: Starting sync...")
         try {
-            // One-shot runs (e.g. app-open sync) may skip the interval gate while
-            // still honouring per-account network/availability policies.
+            // One-shot runs may skip the interval for providers with a cheap change check.
+            // PikPak uses recursive listings, so foreground runs also respect its interval.
             val ignoreInterval = input.getBoolean(KEY_IGNORE_INTERVAL, false)
             var mediaChanged = false
             var retryNeeded = false
@@ -76,9 +78,14 @@ class CloudSyncWorker @Inject constructor(
                 val provider = registry.getByConfigId(config.id) as? RemoteMediaProvider ?: continue
                 if (!provider.isAvailable || (isMetered && !CloudCellularPolicy.allowsSync(config))) continue
                 val syncProvider = provider as? SyncCapableProvider ?: continue
+                if (config.providerType == ProviderType.PIKPAK_RCLONE &&
+                    config.id in indexProgressManager.state.value.active
+                ) continue
                 val previousState = syncStateDao.get(config.providerType, config.id)
                 val syncStartedAt = System.currentTimeMillis()
-                if (!ignoreInterval && !isCloudSyncDue(
+                if (!shouldSyncCloudAccount(
+                        type = config.providerType,
+                        ignoreInterval = ignoreInterval,
                         lastSyncTimestamp = previousState?.lastSyncTimestamp ?: 0L,
                         intervalMinutes = config.syncIntervalMinutes,
                         now = syncStartedAt
@@ -250,6 +257,20 @@ internal fun isCloudSyncDue(
     now - lastSyncTimestamp >= intervalMinutes.coerceAtLeast(15) * 60_000L
 
 internal const val CLOUD_RECONCILE_INTERVAL_MS = 24L * 60L * 60_000L
+
+internal fun shouldPrefetchCloudIndexOnStartup(
+    type: ProviderType,
+    lastReconcileCursor: String?
+): Boolean = type != ProviderType.PIKPAK_RCLONE || (lastReconcileCursor?.toLongOrNull() ?: 0L) <= 0L
+
+internal fun shouldSyncCloudAccount(
+    type: ProviderType,
+    ignoreInterval: Boolean,
+    lastSyncTimestamp: Long,
+    intervalMinutes: Int,
+    now: Long
+): Boolean = (ignoreInterval && type != ProviderType.PIKPAK_RCLONE) ||
+    isCloudSyncDue(lastSyncTimestamp, intervalMinutes, now)
 
 /**
  * Full-index reconciles are expensive for providers without a real delta channel, so

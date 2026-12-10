@@ -148,7 +148,7 @@ interface CloudRepository {
      * advances each account's sync watermark so the periodic worker doesn't redo it.
      * Returns the number of changed rows across all accounts.
      */
-    suspend fun syncAllRemoteChanges(): Result<Int>
+    suspend fun syncAllRemoteChanges(includePikPak: Boolean = true): Result<Int>
 
     // Search
     suspend fun search(query: String): Result<List<CloudMediaEntity>>

@@ -22,6 +22,8 @@ import com.dot.gallery.domain.uri.path
 
 data class CloudBackupCandidateName(val label: String, val remoteId: String)
 
+data class CloudFolderIndexRow(val remoteId: String, val timestamp: Long)
+
 @Dao
 interface CloudMediaDao {
 
@@ -33,6 +35,16 @@ interface CloudMediaDao {
 
     @Query("SELECT label, remoteId FROM cloud_media WHERE serverConfigId = :configId")
     suspend fun getBackupCandidateNames(configId: Long): List<CloudBackupCandidateName>
+
+    @Query("SELECT remoteId, timestamp FROM cloud_media WHERE serverConfigId = :configId AND trashed = 0")
+    suspend fun getCachedFolderIndex(configId: Long): List<CloudFolderIndexRow>
+
+    @Query("""
+        SELECT * FROM cloud_media
+        WHERE serverConfigId = :configId AND trashed = 0 AND substr(remoteId, 1, length(:prefix)) = :prefix
+        ORDER BY remoteId
+    """)
+    suspend fun getCachedFolderMedia(configId: Long, prefix: String): List<CloudMediaEntity>
 
     @Query("SELECT * FROM cloud_backup_revision WHERE serverConfigId = :configId")
     suspend fun getBackupRevisions(configId: Long): List<CloudBackupRevisionEntity>

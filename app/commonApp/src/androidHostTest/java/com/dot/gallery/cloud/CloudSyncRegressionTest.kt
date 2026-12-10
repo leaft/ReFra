@@ -20,6 +20,8 @@ import com.dot.gallery.cloud.sync.isCloudReconcileDue
 import com.dot.gallery.cloud.sync.isCloudSyncDue
 import com.dot.gallery.cloud.sync.localCopyMediaStoreId
 import com.dot.gallery.cloud.sync.shouldStartCloudIndex
+import com.dot.gallery.cloud.sync.shouldPrefetchCloudIndexOnStartup
+import com.dot.gallery.cloud.sync.shouldSyncCloudAccount
 import com.dot.gallery.cloud.ui.AddServerUiState
 import com.dot.gallery.cloud.ui.backup.backupScanRequired
 import com.dot.gallery.cloud.ui.backup.backupSelectionKeys
@@ -255,6 +257,23 @@ class CloudSyncRegressionTest {
         assertFalse(isCloudSyncDue(lastSyncTimestamp = hour, intervalMinutes = 60, now = hour * 2 - 1))
         assertTrue(isCloudSyncDue(lastSyncTimestamp = hour, intervalMinutes = 60, now = hour * 2))
         assertTrue(isCloudSyncDue(lastSyncTimestamp = 0L, intervalMinutes = 1440, now = 1L))
+    }
+
+    @Test
+    fun pikPakColdStartReusesCompletedIndexButRetriesUnfinishedIndex() {
+        val hour = 60L * 60_000L
+        assertFalse(shouldPrefetchCloudIndexOnStartup(ProviderType.PIKPAK_RCLONE, "$hour"))
+        assertTrue(shouldPrefetchCloudIndexOnStartup(ProviderType.PIKPAK_RCLONE, null))
+        assertTrue(shouldPrefetchCloudIndexOnStartup(ProviderType.PIKPAK_RCLONE, "invalid"))
+        assertTrue(shouldPrefetchCloudIndexOnStartup(ProviderType.IMMICH, "$hour"))
+    }
+
+    @Test
+    fun pikPakForegroundSyncHonorsThePersistedAccountInterval() {
+        val hour = 60L * 60_000L
+        assertFalse(shouldSyncCloudAccount(ProviderType.PIKPAK_RCLONE, true, hour, 60, hour + 60_000L))
+        assertTrue(shouldSyncCloudAccount(ProviderType.PIKPAK_RCLONE, true, hour, 60, 2 * hour))
+        assertTrue(shouldSyncCloudAccount(ProviderType.IMMICH, true, hour, 60, hour + 60_000L))
     }
 
     @Test

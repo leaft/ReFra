@@ -182,8 +182,13 @@ class CloudBackupViewModel @Inject constructor(
                     }
                 )
                 val connected = newlyConnectedConfigIds(previousStates, states)
-                if (connected.isNotEmpty() && uploadPrefDao.getEnabledList().any { it.serverConfigId in connected }) {
-                    scanBackupStatus()
+                if (connected.isNotEmpty()) {
+                    val existingSnapshot = readPersistedAccounts().keys
+                    val needsScan = uploadPrefDao.getEnabledList().any { pref ->
+                        pref.serverConfigId in connected && (pref.serverConfigId !in existingSnapshot ||
+                            registry.getByConfigId(pref.serverConfigId)?.providerType != ProviderType.PIKPAK_RCLONE)
+                    }
+                    if (needsScan) scanBackupStatus()
                 }
                 previousStates = states
             }

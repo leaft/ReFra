@@ -112,6 +112,8 @@ import com.dot.gallery.core.presentation.util.add
 import com.dot.gallery.core.presentation.util.clear
 import com.dot.gallery.cloud.sync.CloudAlbumCopyWorker
 import com.dot.gallery.cloud.sync.CloudUploadWorker
+import com.dot.gallery.cloud.sync.CloudIndexProgressManager
+import com.dot.gallery.cloud.sync.CloudSyncWorker
 import com.dot.gallery.core.startup.StartupWorkGate
 import com.dot.gallery.core.Settings.Misc.DEFAULT_DATE_FORMAT
 import com.dot.gallery.core.Settings.Misc.EXTENDED_DATE_FORMAT
@@ -226,7 +228,8 @@ class MediaDistributorImpl @Inject constructor(
     private val scannedMediaDao: ScannedMediaDao,
     private val smartScanDao: SmartScanDao,
     private val mediaCaptureTimeDao: MediaCaptureTimeDao,
-    private val startupGate: StartupWorkGate
+    private val startupGate: StartupWorkGate,
+    private val cloudIndexProgress: CloudIndexProgressManager
 ) : MediaDistributor {
     
     private val sharingMethod = SharingStarted.WhileSubscribed(5_000L)
@@ -367,7 +370,7 @@ class MediaDistributorImpl @Inject constructor(
                 )
                 // Refresh cloud data if providers are connected
                 if (cloudRepository.hasConfiguredProviders) {
-                    refreshCloudData()
+                    refreshCloudData(includePikPak = true)
                 }
             }
             delay(1500)
@@ -681,19 +684,40 @@ class MediaDistributorImpl @Inject constructor(
                     event.taskName == CloudAlbumCopyWorker.WORKER_NAME
                 if (isCloudWork && cloudRepository.hasConfiguredProviders) {
                     refreshCloudData()
+                } else if (event.taskName == CloudSyncWorker.WORKER_NAME && pikPakConnected()) {
+                    refreshCloudData(syncRemote = false)
+                }
+            }
+        }
+        appScope.launch {
+            var indexing = emptySet<Long>()
+            cloudIndexProgress.state.map { it.active.keys }.distinctUntilChanged().collect { active ->
+                val previous = indexing
+                indexing = active
+                if (previous.any { it !in active } && pikPakConnected()) {
+                    refreshCloudData(syncRemote = false)
                 }
             }
         }
     }
 
-    private suspend fun refreshCloudData() = cloudRefreshMutex.withLock {
-        // First pull every account's remote delta into cloud_media (adds, edits AND
-        // deletions — reconcileIndex forces a complete-index pass). The Room-backed
-        // cloud flow then republishes the unified timeline/album caches instantly.
-        try {
-            cloudRepository.syncAllRemoteChanges()
-        } catch (e: Exception) {
-            printError("cloud.sync", "remote delta sync failed", e)
+    private fun pikPakConnected(): Boolean =
+        cloudRepository.connectionStates.value[ProviderType.PIKPAK_RCLONE] == ConnectionState.CONNECTED
+
+    private suspend fun refreshCloudData(
+        includePikPak: Boolean = false,
+        syncRemote: Boolean = true
+    ) = cloudRefreshMutex.withLock {
+        // Automatic PikPak refreshes are owned by bootstrap and the sync worker.
+        // An explicit pull-to-refresh can still force a complete reconcile.
+        if (syncRemote) {
+            try {
+                cloudRepository.syncAllRemoteChanges(includePikPak)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                printError("cloud.sync", "remote delta sync failed", e)
+            }
         }
         try {
             cloudRepository.getAllRemoteAlbums().collect { resource ->

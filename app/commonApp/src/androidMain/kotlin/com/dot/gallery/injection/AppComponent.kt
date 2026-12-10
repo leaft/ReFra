@@ -355,7 +355,8 @@ abstract class AppComponent(
         cloudRepository: CloudRepository,
         eventHandler: EventHandler,
         database: InternalDatabase,
-        startupGate: StartupWorkGate
+        startupGate: StartupWorkGate,
+        cloudIndexProgress: CloudIndexProgressManager
     ): MediaDistributor = StartupTracer.trace("AppComponent.provideMediaDistributor") {
         MediaDistributorImpl(
             application,
@@ -365,7 +366,8 @@ abstract class AppComponent(
             database.getScannedMediaDao(),
             database.getSmartScanDao(),
             database.getMediaCaptureTimeDao(),
-            startupGate
+            startupGate,
+            cloudIndexProgress
         )
     }
 

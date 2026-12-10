@@ -28,4 +28,7 @@ interface SyncStateDao {
 
     @Query("DELETE FROM sync_state WHERE serverConfigId = :configId")
     suspend fun deleteByConfig(configId: Long)
+
+    @Query("DELETE FROM sync_state WHERE providerType = :type")
+    suspend fun deleteByProvider(type: ProviderType)
 }
