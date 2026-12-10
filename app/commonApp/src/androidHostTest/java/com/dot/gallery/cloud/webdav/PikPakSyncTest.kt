@@ -173,6 +173,32 @@ class PikPakSyncTest {
     }
 
     @Test
+    fun repeatedFolderIdAndSameNameFileDoNotHideAVerifiableBackup() = runBlocking {
+        val camera = folder("camera", "Camera")
+        val index = PikPakDirectoryIndex({ id ->
+            if (id.isEmpty()) listOf(
+                camera,
+                camera.copy(thumbnailUrl = "https://fixture.invalid/changed"),
+                file("other-kind", "Camera"),
+                folder("pending-camera", "Camera").copy(phase = "PHASE_TYPE_RUNNING")
+            ) else listOf(file("backup", "a.jpg"))
+        }, { 0L })
+
+        assertEquals("backup", index.atPath("Camera/a.jpg")?.id)
+    }
+
+    @Test
+    fun trulyDifferentCompletedDirectoriesAreStillAmbiguous() = runBlocking {
+        val index = PikPakDirectoryIndex({ id ->
+            check(id.isEmpty())
+            listOf(folder("camera-1", "Camera"), folder("camera-2", "Camera"))
+        }, { 0L })
+
+        val failure = runCatching { index.atPath("Camera/a.jpg") }.exceptionOrNull()
+        assertEquals("Ambiguous PikPak folder (2 distinct completed folders)", failure?.message)
+    }
+
+    @Test
     fun nativeMetadataUsesSessionProofAndSurfacesRejection() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(json("""{"error":"captcha_invalid"}""").setResponseCode(400))

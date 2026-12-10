@@ -2,6 +2,7 @@ package com.dot.gallery.cloud
 
 import com.dot.gallery.cloud.core.ConnectionState
 import com.dot.gallery.cloud.core.ProviderType
+import com.dot.gallery.cloud.data.repository.cloudTimelineSnapshots
 import com.dot.gallery.cloud.ui.CloudAccountDeletion
 import com.dot.gallery.cloud.ui.CloudAccountDeletionState
 import com.dot.gallery.cloud.ui.backup.AccountBackupStatus
@@ -15,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -27,6 +29,27 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CloudUxTruthfulnessTest {
+
+    @Test
+    fun batchInvalidationsDoNotReloadTheWholeTimelineForEachWrite() = runTest {
+        val revision = MutableStateFlow(0)
+        val reads = mutableListOf<Int>()
+        backgroundScope.launch {
+            cloudTimelineSnapshots(revision) { revision.value.also(reads::add) }.collect {}
+        }
+        runCurrent()
+        assertEquals(listOf(0), reads)
+
+        for (batch in 1..128) {
+            revision.value = batch
+            runCurrent()
+        }
+        assertEquals(listOf(0), reads)
+
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(listOf(0, 128), reads)
+    }
 
     @Test
     fun removingAccountFinishesBeforeNavigationClearsItsScope() = runTest {

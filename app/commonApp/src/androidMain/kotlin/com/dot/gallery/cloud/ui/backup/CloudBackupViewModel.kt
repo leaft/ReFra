@@ -302,8 +302,7 @@ class CloudBackupViewModel @Inject constructor(
                         ).mapValues { (_, targets) -> targets.distinct() }
                         // Immich stores the original filename in `label` (remoteId is an
                         // opaque UUID); path-based stores key by remote path — cover both.
-                        val cached = cloudMediaDao.getByServerConfig(cfg.id).first()
-                        val cachedNames = cached
+                        val cachedNames = cloudMediaDao.getBackupCandidateNames(cfg.id)
                             .mapNotNull { it.label.ifBlank { it.remoteId.substringAfterLast('/') }.ifBlank { null } }
                             .toSet()
                         val localRevisions = cloudMediaDao.getValidBackupRevisions(

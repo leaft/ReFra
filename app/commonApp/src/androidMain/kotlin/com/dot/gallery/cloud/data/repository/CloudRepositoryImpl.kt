@@ -36,6 +36,7 @@ import com.dot.gallery.data.dao.CloudMediaDao
 import com.dot.gallery.data.dao.CloudServerConfigDao
 import com.dot.gallery.data.dao.SyncStateDao
 import com.dot.gallery.data.dao.CloudTagDao
+import com.dot.gallery.data.InternalDatabase
 import com.dot.gallery.data.entity.CloudMediaEntity
 import com.dot.gallery.data.entity.SyncStateEntity
 import com.dot.gallery.core.Resource
@@ -44,6 +45,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,13 +54,17 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.transform
 import javax.inject.Inject
 import com.dot.gallery.core.injection.Singleton
 import com.dot.gallery.cloud.core.Disconnectable
@@ -72,6 +78,13 @@ import com.dot.gallery.cloud.data.repository.CloudRepository
 import com.dot.gallery.cloud.data.repository.CloudRepositoryImpl
 import com.dot.gallery.core.logging.printWarn
 
+internal fun <T> cloudTimelineSnapshots(invalidations: Flow<*>, load: suspend () -> T): Flow<T> =
+    invalidations.conflate().transform {
+        emit(load())
+        // Combine writes before executing the full query. Delaying emitted lists would
+        // still allocate every intermediate Room snapshot.
+        delay(2_000L)
+    }
 
 internal inline fun <reified T : MediaCapabilityProvider> resolveProviderAccount(
     registry: ProviderRegistry,
@@ -164,6 +177,7 @@ class CloudRepositoryImpl @Inject constructor(
     private val urlResolver: ServerUrlResolver,
     private val configDao: CloudServerConfigDao,
     private val syncStateDao: SyncStateDao,
+    private val database: InternalDatabase,
     private val context: Context
 ) : CloudRepository {
 
@@ -746,7 +760,9 @@ class CloudRepositoryImpl @Inject constructor(
 
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val cachedMedia = cloudMediaDao.getAllForTimeline()
+    private val cachedMedia = cloudTimelineSnapshots(database.invalidationTracker.createFlow("cloud_media")) {
+        cloudMediaDao.getAllCachedAsync()
+    }.distinctUntilChanged().buffer(0)
         .shareIn(cacheScope, SharingStarted.WhileSubscribed(5000), replay = 1)
     private val cachedFavorites = cloudMediaDao.getFavorites()
         .shareIn(cacheScope, SharingStarted.WhileSubscribed(5000), replay = 1)

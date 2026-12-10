@@ -607,18 +607,13 @@ class MediaDistributorImpl @Inject constructor(
         index: Map<Long, MediaCaptureTimeEntity>
     ): List<UriMedia> = map { item -> index[item.id]?.applyTo(item) ?: item }
 
-    // Eagerly load cached cloud media so the timeline can merge them.
-    // The one-shot Room query runs on IO and typically completes before
-    // the slower MediaStore query.
+    // The shared Room observer loads the initial cloud snapshot and subsequent changes.
     // distinctUntilChanged() (structural) instead of size-only: an in-place mutation that keeps
     // the count constant (e.g. a favorite/archive toggle, or an asset swapped for another) changes
     // content but not size, so a size-only guard would drop the update and leave the timeline stale.
     private val _cloudCachedMedia: StateFlow<List<UriMedia>> = combine(
         flow {
             val mapper = CloudMediaSnapshotMapper()
-            emit(withContext(Dispatchers.IO) {
-                mapper.map(cloudRepository.getCachedMediaAsync())
-            })
             emitAll(cloudRepository.getCachedMedia().map { entities ->
                 mapper.map(entities)
             })
@@ -1818,7 +1813,8 @@ class MediaDistributorImpl @Inject constructor(
      * ContentResolver change notification that refreshes the timeline.
      */
     private fun triggerRescanForMissingDateTaken(media: List<UriMedia>): List<ScannedMedia> {
-        val toScan = media.filter { it.takenTimestamp == null && rescanRequestedIds.add(it.id) }
+        // Only device files have a path the Android MediaScanner can read.
+        val toScan = media.filter { !it.isCloud && it.takenTimestamp == null && rescanRequestedIds.add(it.id) }
         if (toScan.isEmpty()) return emptyList()
         StartupTracer.begin("rescan.found(${toScan.size}/${media.size} missing DATE_TAKEN)").also { s -> StartupTracer.end(s) }
         val paths = toScan.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }.toTypedArray()

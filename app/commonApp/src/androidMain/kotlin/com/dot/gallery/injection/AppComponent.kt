@@ -595,9 +595,10 @@ abstract class AppComponent(
         urlResolver: ServerUrlResolver,
         configDao: CloudServerConfigDao,
         syncStateDao: SyncStateDao,
+        database: InternalDatabase,
     ): CloudRepository = CloudRepositoryImpl(
         registry, cloudMediaDao, cloudTagDao, urlResolver,
-        configDao, syncStateDao, application
+        configDao, syncStateDao, database, application
     )
 
     // SmartScanModule — phase processor set

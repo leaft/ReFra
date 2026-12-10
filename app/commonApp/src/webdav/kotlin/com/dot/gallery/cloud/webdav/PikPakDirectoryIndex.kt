@@ -49,13 +49,16 @@ internal class PikPakDirectoryIndex(
         var parent = ""
         for (part in parts.dropLast(1)) {
             val cached = listing(parent, false).items[part].orEmpty()
-            val folders = if (cached.isEmpty() && fresh) {
+            val entries = if (cached.isEmpty() && fresh) {
                 listing(parent, true).items[part].orEmpty()
             } else cached
-            if (folders.isEmpty()) return null
-            if (folders.size != 1 || !folders.single().isFolder) {
-                throw IOException("Ambiguous PikPak folder")
-            }
+            if (entries.isEmpty()) return null
+            // Match rclone's completed-directory lookup. A repeated record (for
+            // example with a different preview URL) is still the same directory ID.
+            val folders = entries.filter { it.isFolder && it.phase == "PHASE_TYPE_COMPLETE" }
+                .distinctBy(PikPakItem::id)
+            if (folders.isEmpty()) throw IOException("PikPak target path is not a completed folder")
+            if (folders.size > 1) throw IOException("Ambiguous PikPak folder (${folders.size} distinct completed folders)")
             parent = folders.single().id
         }
         val files = listing(parent, fresh).items[parts.last()].orEmpty()

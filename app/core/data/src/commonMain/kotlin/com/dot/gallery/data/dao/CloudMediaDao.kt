@@ -20,6 +20,8 @@ import com.dot.gallery.data.entity.canonicalBackupChecksum
 import kotlinx.coroutines.flow.Flow
 import com.dot.gallery.domain.uri.path
 
+data class CloudBackupCandidateName(val label: String, val remoteId: String)
+
 @Dao
 interface CloudMediaDao {
 
@@ -28,6 +30,9 @@ interface CloudMediaDao {
 
     @Query("SELECT * FROM cloud_media WHERE serverConfigId = :configId ORDER BY timestamp DESC")
     fun getByServerConfig(configId: Long): Flow<List<CloudMediaEntity>>
+
+    @Query("SELECT label, remoteId FROM cloud_media WHERE serverConfigId = :configId")
+    suspend fun getBackupCandidateNames(configId: Long): List<CloudBackupCandidateName>
 
     @Query("SELECT * FROM cloud_backup_revision WHERE serverConfigId = :configId")
     suspend fun getBackupRevisions(configId: Long): List<CloudBackupRevisionEntity>
