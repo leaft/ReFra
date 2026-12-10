@@ -56,7 +56,7 @@ jobs:
           grep -Fxq 'OFFLINE=false' app.properties
           grep -Fxq 'INCLUDE_WEBDAV=true' app.properties
           ./gradlew :app:androidApp:assembleArm64-v8aNoMLDebug --build-cache --max-workers=2 \
-            '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx3g'
+            '-Dorg.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx3g' -Pandroid.injected.build.abi=arm64-v8a
 
           mapfile -d '' -t apks < <(find app/androidApp/build/outputs/apk -name '*.apk' -type f -print0)
           test "${#apks[@]}" -eq 1
@@ -68,7 +68,10 @@ jobs:
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/refra-apksigner.txt"
           certificate="$(keytool -exportcert -keystore "$keystore" -alias "$SIGNING_KEY_ALIAS" \
             -storepass:env SIGNING_STORE_PASSWORD | sha256sum | cut -d ' ' -f 1)"
-          grep -Fxq "Signer #1 certificate SHA-256 digest: $certificate" "$RUNNER_TEMP/refra-apksigner.txt"
+          awk -v expected="$certificate" '
+            /certificate SHA-256 digest:/ && $NF == expected { matched = 1 }
+            END { exit !matched }
+          ' "$RUNNER_TEMP/refra-apksigner.txt"
           scripts/verify-16kb-alignment.sh "$apk"
           install -D -m 644 "$apk" dist/ReFra-PikPak-arm64-v8a-NoML.apk
 
