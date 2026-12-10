@@ -13,7 +13,7 @@ val ProviderType.isIncludedInBuild: Boolean
         ProviderType.IMMICH -> BuildConfig.IMMICH_ENABLED
         ProviderType.OWNCLOUD -> BuildConfig.OWNCLOUD_ENABLED
         ProviderType.NEXTCLOUD -> BuildConfig.NEXTCLOUD_ENABLED
-        ProviderType.WEBDAV -> BuildConfig.WEBDAV_ENABLED
+        ProviderType.WEBDAV, ProviderType.PIKPAK_RCLONE -> BuildConfig.WEBDAV_ENABLED
         ProviderType.SMB -> BuildConfig.SMB_ENABLED
         ProviderType.NFS -> BuildConfig.NFS_ENABLED
         else -> true

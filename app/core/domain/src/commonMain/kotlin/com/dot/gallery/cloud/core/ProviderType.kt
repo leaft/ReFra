@@ -17,7 +17,8 @@ enum class ProviderType(val displayName: String, val isRemote: Boolean) {
     NFS("NFS", isRemote = true),
     LOCAL_PEOPLE("On-Device Faces", isRemote = false),
     LOCAL_OCR("On-Device OCR", isRemote = false),
-    LOCAL_CLIP("On-Device Search", isRemote = false);
+    LOCAL_CLIP("On-Device Search", isRemote = false),
+    PIKPAK_RCLONE("PikPak (rclone)", isRemote = true);
 
     companion object {
         fun remoteTypes(): List<ProviderType> = entries.filter { it.isRemote }

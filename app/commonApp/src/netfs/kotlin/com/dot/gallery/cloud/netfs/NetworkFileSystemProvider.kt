@@ -115,16 +115,19 @@ open class NetworkFileSystemProvider(
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
     override val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
-    private var currentConfig: CloudServerConfig? = null
+    protected var currentConfig: CloudServerConfig? = null
+        private set
 
     @Volatile
     private var connection: NetFsConnection? = null
+
+    protected val activeConnection: NetFsConnection? get() = connection
 
     @Volatile
     private var connectionGeneration = 0L
 
     @Volatile
-    private var mediaIndex: NetFsMediaIndex? = null
+    private var mediaIndex: Pair<List<String>, NetFsMediaIndex>? = null
     private val mediaIndexLock = Any()
     private val mutationMutex = Mutex()
 
@@ -162,7 +165,7 @@ open class NetworkFileSystemProvider(
     }
 
     @Synchronized
-    private fun requireConnection(): NetFsConnection {
+    protected fun requireConnection(): NetFsConnection {
         connection?.let { existing ->
             if (existing.isAlive()) return existing
             // The peer closed (or locally torn down) sessions are never useful again —
@@ -296,8 +299,8 @@ open class NetworkFileSystemProvider(
         try {
             val conn = requireConnection()
             val configId = currentConfig?.id ?: 0L
-            val index = mediaIndex(conn)
-            if (page == 0 && configId > 0L) {
+            val index = mediaIndex(conn, libraryRoots())
+            if (page == 0 && configId > 0L && indexPrunesOnBrowse()) {
                 val pruned = cloudMediaDao.deleteMissingRemoteMedia(
                     configId,
                     backend.providerType,
@@ -335,8 +338,9 @@ open class NetworkFileSystemProvider(
         try {
             val conn = requireConnection()
             val configId = currentConfig?.id ?: 0L
+            val roots = libraryRoots()
             val albums = CloudTrace.time("${backend.providerType} getRemoteAlbums") {
-                val index = mediaIndex(conn)
+                val index = mediaIndex(conn, roots)
                 index.rootAlbumPaths().map { albumPath ->
                     val stats = index.albumStats(albumPath)
                     CloudAlbum(
@@ -366,8 +370,9 @@ open class NetworkFileSystemProvider(
         try {
             val conn = requireConnection()
             val configId = currentConfig?.id ?: 0L
+            val roots = libraryRoots()
             val media = CloudTrace.time("${backend.providerType} getRemoteAlbumMedia '$albumId'") {
-                mediaIndex(conn).inAlbum(albumId).map { it.toEntity(configId) }
+                mediaIndex(conn, roots).inAlbum(albumId).map { it.toEntity(configId) }
             }
             CloudTrace.d("${backend.providerType} getRemoteAlbumMedia '$albumId' -> ${media.size} items")
             emit(Resource.Success(media))
@@ -444,7 +449,7 @@ open class NetworkFileSystemProvider(
         try {
             val conn = requireConnection()
             val configId = currentConfig?.id ?: 0L
-            val matched = mediaIndex(conn).inAlbum("")
+            val matched = mediaIndex(conn, libraryRoots()).inAlbum("")
                 .filter { it.name.contains(query, ignoreCase = true) }
                 .map { it.toEntity(configId) }
             Result.success(matched)
@@ -737,9 +742,12 @@ open class NetworkFileSystemProvider(
             try {
                 val conn = requireConnection().also { operationConnection = it }
                 val initialPath = remoteAlbumFilePath(remoteAlbumId, media.label)
-                if (backend.exists(conn, initialPath) && checksum != null &&
-                    remoteHash(conn, initialPath).equals(checksum, ignoreCase = true)
-                ) {
+                val sameContent = checksum != null && (
+                    verifyBackendContent(conn, initialPath, media, checksum)
+                        ?: (backend.exists(conn, initialPath) &&
+                            remoteHash(conn, initialPath).equals(checksum, ignoreCase = true))
+                    )
+                if (sameContent) {
                     return@withLock RemoteAlbumCopyResult(
                         state = RemoteAlbumCopyState.ALREADY_PRESENT,
                         remoteId = initialPath
@@ -790,13 +798,24 @@ open class NetworkFileSystemProvider(
     ): Result<CloudMediaEntity> = try {
         var conn = requireConnection()
         val configId = currentConfig?.id ?: throw IllegalStateException("Not configured")
-        val input = context.contentResolver.openInputStream(localMedia.getUri())
-            ?: return Result.failure(Exception("Cannot open media file"))
-        val size = runCatching {
-            context.contentResolver.openAssetFileDescriptor(localMedia.getUri(), "r")?.use { it.length }
-        }.getOrNull() ?: -1L
+        var size = -1L
         try {
-            input.use { backend.write(conn, remotePath, it, size) }
+            runInterruptible {
+                val resolver = context.contentResolver
+                val assetDescriptor = runCatching { resolver.openAssetFileDescriptor(localMedia.getUri(), "r") }
+                    .getOrNull()
+                val written = assetDescriptor?.use { asset ->
+                    size = asset.length
+                    backend.writeFile(conn, remotePath, asset)
+                } ?: false
+                if (!written) {
+                    val input = resolver.openInputStream(localMedia.getUri())
+                        ?: throw java.io.IOException("Cannot open media file")
+                    input.use { backend.write(conn, remotePath, it, size) }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             var verified = remoteContentMatches(conn, remotePath, localMedia, size, checksum)
             if (!verified && !reconnectAttempted && isNetFsConnectionFailure(e)) {
@@ -808,18 +827,20 @@ open class NetworkFileSystemProvider(
                 }
             }
             if (!verified) {
-                if (cleanupOnFailure) runCatching { backend.delete(conn, remotePath) }
+                if (cleanupOnFailure && backend.canCleanUpFailedWrite) runCatching { backend.delete(conn, remotePath) }
                 throw e
             }
         }
-        if (checksum != null && !remoteContentMatches(conn, remotePath, localMedia, size, checksum)) {
-            resetConnection(conn)
-            conn = requireConnection()
+        if (checksum != null || backend.requiresContentVerification) {
             if (!remoteContentMatches(conn, remotePath, localMedia, size, checksum)) {
-                if (cleanupOnFailure) runCatching { backend.delete(conn, remotePath) }
-                return Result.failure(Exception("Remote copy verification failed"))
+                resetConnection(conn)
+                conn = requireConnection()
+                if (!remoteContentMatches(conn, remotePath, localMedia, size, checksum)) {
+                    if (cleanupOnFailure && backend.canCleanUpFailedWrite) runCatching { backend.delete(conn, remotePath) }
+                    return Result.failure(Exception("Remote copy verification failed"))
+                }
             }
-        } else if (checksum == null && size > 0L) {
+        } else if (size > 0L) {
             var remoteSize = runCatching { backend.fileSize(conn, remotePath) }.getOrNull()
             if (remoteSize == null) {
                 resetConnection(conn)
@@ -827,7 +848,7 @@ open class NetworkFileSystemProvider(
                 remoteSize = runCatching { backend.fileSize(conn, remotePath) }.getOrNull()
             }
             if (remoteSize != size) {
-                if (cleanupOnFailure) runCatching { backend.delete(conn, remotePath) }
+                if (cleanupOnFailure && backend.canCleanUpFailedWrite) runCatching { backend.delete(conn, remotePath) }
                 return Result.failure(Exception("Remote copy size verification failed"))
             }
         }
@@ -854,21 +875,33 @@ open class NetworkFileSystemProvider(
         Result.failure(e)
     }
 
-    private fun remoteContentMatches(
+    private suspend fun remoteContentMatches(
         conn: NetFsConnection,
         remotePath: String,
         localMedia: Media,
         expectedSize: Long,
         checksum: String?
-    ): Boolean = runCatching {
-        if (!backend.exists(conn, remotePath)) return@runCatching false
-        if (expectedSize > 0L && backend.fileSize(conn, remotePath) != expectedSize) {
-            return@runCatching false
+    ): Boolean {
+        return try {
+            verifyBackendContent(conn, remotePath, localMedia, checksum)?.let { return it }
+            if (!backend.exists(conn, remotePath)) return false
+            if (expectedSize > 0L && backend.fileSize(conn, remotePath) != expectedSize) return false
+            val expectedHash = checksum ?: context.contentResolver.openInputStream(localMedia.getUri())
+                ?.use(::contentSha1) ?: return false
+            remoteHash(conn, remotePath).equals(expectedHash, ignoreCase = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
-        val expectedHash = checksum ?: context.contentResolver.openInputStream(localMedia.getUri())
-            ?.use(::contentSha1) ?: return@runCatching false
-        remoteHash(conn, remotePath).equals(expectedHash, ignoreCase = true)
-    }.getOrDefault(false)
+    }
+
+    protected open suspend fun verifyBackendContent(
+        conn: NetFsConnection,
+        path: String,
+        localMedia: Media,
+        sha1: String?
+    ): Boolean? = null
 
     private fun remoteHash(conn: NetFsConnection, remotePath: String): String =
         backend.openRead(conn, remotePath, 0L).use(::contentSha1)
@@ -916,21 +949,32 @@ open class NetworkFileSystemProvider(
             try {
                 val conn = requireConnection()
                 val configId = currentConfig?.id ?: 0L
-                invalidateMediaIndex()
-                // The index is always a complete recursive listing, so the caller can
-                // prune the cache against it on every sync — that's how remote deletions
-                // reach the timeline between full scans.
-                val entities = mediaIndex(conn).inAlbum("").map { it.toEntity(configId) }
+                val roots = libraryRoots()
+                val backupRoots = if (timestamp > 0L && !reconcileIndex && roots == listOf("")) {
+                    routineSyncRoots()
+                } else null
+                val entities = if (backupRoots != null) {
+                    scanMedia(backupRoots).map { it.toEntity(configId) }
+                } else {
+                    invalidateMediaIndex()
+                    mediaIndex(conn, roots).inAlbum("").map { it.toEntity(configId) }
+                }
                 Result.success(
                     SyncDelta(
                         items = entities,
-                        completeRemoteIds = entities.map { it.remoteId }
+                        completeRemoteIds = entities.map { it.remoteId }.takeIf { backupRoots == null && roots == listOf("") }
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
         }
+
+    protected open suspend fun libraryRoots(): List<String> = listOf("")
+    protected open suspend fun routineSyncRoots(): List<String>? = null
+    protected open fun indexPrunesOnBrowse(): Boolean = true
 
     override suspend fun bulkUploadCheck(hashes: List<String>): Result<Map<String, Boolean>> =
         Result.success(hashes.indices.associate { it.toString() to false })
@@ -943,13 +987,15 @@ open class NetworkFileSystemProvider(
         try {
             val configId = currentConfig?.id ?: throw IllegalStateException("Not configured")
             val remotePath = deterministicRemoteId(localMedia, targetPath)
-            val remoteSize = runInterruptible {
+            val verified = verifyBackendContent(requireConnection(), remotePath, localMedia, contentHash)
+            if (verified == false) return@withContext Result.success(false)
+            val remoteSize = if (verified == true) localMedia.size else runInterruptible {
                 withReconnectOnFailure { backend.fileSize(requireConnection(), remotePath) }
             }
             if (localMedia.size > 0L && remoteSize != localMedia.size) {
                 return@withContext Result.success(false)
             }
-            val remoteHash = runInterruptible {
+            val remoteHash = if (verified == true) contentHash else runInterruptible {
                 withReconnectOnFailure {
                     backend.openRead(requireConnection(), remotePath, 0L).use(::contentSha1)
                 }
@@ -1009,31 +1055,38 @@ open class NetworkFileSystemProvider(
         "mp4", "mkv", "mov", "avi", "webm", "3gp"
     )
 
-    private fun mediaIndex(conn: NetFsConnection): NetFsMediaIndex {
-        mediaIndex?.let { return it }
+    private fun mediaIndex(conn: NetFsConnection, roots: List<String>): NetFsMediaIndex {
+        mediaIndex?.takeIf { it.first == roots }?.let { return it.second }
         return synchronized(mediaIndexLock) {
-            mediaIndex ?: run {
+            mediaIndex?.takeIf { it.first == roots }?.second ?: run {
                 val generation = connectionGeneration
                 val index = CloudTrace.time("${backend.providerType} scan media index") {
-                    NetFsMediaIndex(scanMedia())
+                    NetFsMediaIndex(scanMedia(roots))
                 }
                 check(generation == connectionGeneration && connection === conn) {
                     "Network filesystem connection changed during indexing"
                 }
-                mediaIndex = index
+                mediaIndex = roots to index
                 index
             }
         }
     }
 
-    private fun scanMedia(): List<NetFsEntry> {
+    private fun scanMedia(roots: List<String>): List<NetFsEntry> {
         val media = ArrayList<NetFsEntry>()
-        val pending = java.util.ArrayDeque<String>().apply { add("") }
+        val pending = java.util.ArrayDeque(roots)
         val visited = HashSet<String>()
         while (pending.isNotEmpty()) {
             val path = pending.removeFirst()
             if (!visited.add(path)) continue
-            listDirWithRetry(path).forEach { entry ->
+            if (Thread.currentThread().isInterrupted) throw CancellationException("Cloud scan cancelled")
+            val directory = try {
+                listDirWithRetry(path)
+            } catch (e: java.io.FileNotFoundException) {
+                if (path !in roots || path.isEmpty()) throw e
+                emptyList()
+            }
+            directory.forEach { entry ->
                 if (entry.isDirectory) {
                     pending.addLast(entry.relativePath)
                 } else if (entry.name.substringAfterLast('.', "").lowercase() in mediaExtensions) {
@@ -1052,6 +1105,7 @@ open class NetworkFileSystemProvider(
                 // Resolved per attempt: after a drop the next call re-dials on a fresh session.
                 return backend.listDir(requireConnection(), path)
             } catch (e: Exception) {
+                if (e is java.io.FileNotFoundException) throw e
                 failure = e
                 CloudTrace.w(
                     "${backend.providerType} scan failed at '$path' " +

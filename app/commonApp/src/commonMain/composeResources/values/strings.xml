@@ -1224,4 +1224,6 @@
     <string name="cloud_free_space_days_range">Days to keep (1–365)</string>
     <string name="cloud_policy_apply">Apply</string>
     <string name="cloud_policy_cancel">Cancel</string>
+    <string name="cloud_provider_desc_pikpak_rclone">Back up your photos and videos directly to PikPak.</string>
+    <string name="cloud_help_pikpak_rclone">Sign in with your PikPak account email and password.</string>
 </resources>

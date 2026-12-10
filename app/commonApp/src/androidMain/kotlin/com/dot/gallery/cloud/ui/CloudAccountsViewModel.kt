@@ -17,6 +17,7 @@ import com.dot.gallery.cloud.core.ConnectionState
 import com.dot.gallery.cloud.core.Disconnectable
 import com.dot.gallery.cloud.core.ProviderCapability
 import com.dot.gallery.cloud.core.ProviderType
+import com.dot.gallery.cloud.ui.descriptor.ProviderUiDescriptors
 import com.dot.gallery.cloud.core.SyncState
 import com.dot.gallery.cloud.core.encode
 import com.dot.gallery.cloud.core.auth.CloudInteractiveAuthHandler
@@ -211,7 +212,10 @@ class CloudAccountsViewModel @Inject constructor(
         interactiveAuthJob?.cancel()
         verifiedFingerprint = null
         _syncCompleted.value = false
-        _addServerState.value = AddServerUiState(providerType = providerType)
+        _addServerState.value = AddServerUiState(
+            providerType = providerType,
+            serverUrl = ProviderUiDescriptors.forType(providerType).fixedServerUrl.orEmpty()
+        )
         loadLocalAlbums()
     }
 
@@ -438,8 +442,12 @@ class CloudAccountsViewModel @Inject constructor(
         val config = urlResolver.resolve(buildConfig(state))
         val provider = providerInitializer.createTransientProvider(state.providerType) as? RemoteMediaProvider
             ?: throw IllegalStateException("Provider not available. Is it enabled in this build?")
-        provider.configure(config)
-        provider.authenticate(config).getOrThrow()
+        try {
+            provider.configure(config)
+            provider.authenticate(config).getOrThrow()
+        } finally {
+            (provider as? Disconnectable)?.disconnect()
+        }
         verifiedFingerprint = stateFingerprint(state)
         _addServerState.value = _addServerState.value.copy(
             isTesting = false,

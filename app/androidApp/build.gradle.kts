@@ -1,6 +1,8 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.FileInputStream
 import java.util.Properties
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
 
 plugins {
     alias(libs.plugins.androidApplication)
@@ -618,6 +620,55 @@ val mergeComposeResAssets by tasks.registering(MergeComposeResAssetsTask::class)
     }
     output.set(layout.buildDirectory.dir("generated/composeResMergedAssets"))
 }
+abstract class BuildAndroidRcloneTask @Inject constructor(
+    private val executor: ExecOperations
+) : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: DirectoryProperty
+
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:Input
+    abstract val ndk: Property<String>
+
+    @get:Input
+    abstract val bash: Property<String>
+
+    @get:Input
+    abstract val go: Property<String>
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val script = sources.file("build-android.sh").get().asFile
+        abis.get().forEach { abi ->
+            executor.exec {
+                environment("REFRA_GO", go.get())
+                commandLine(bash.get(), script.invariantSeparatorsPath, ndk.get(), abi,
+                    output.get().asFile.invariantSeparatorsPath)
+            }
+        }
+    }
+}
+
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(mergeComposeResAssets) { it.output }
+    if (!isOffline && includeWebdav) {
+        val abi = variant.productFlavors.map { it.second }.first { it in abiVersionCodes }
+        val task = tasks.register<BuildAndroidRcloneTask>("build${variant.name.replaceFirstChar { it.uppercase() }}Rclone") {
+            sources.set(rootProject.layout.projectDirectory.dir("native/rclone"))
+            abis.set(if (abi == "universal") nativeAbiTaskSuffixes.keys.toList() else listOf(abi))
+            ndk.set(androidComponents.sdkComponents.sdkDirectory.map {
+                it.dir("ndk/$pinnedNdkVersion").asFile.invariantSeparatorsPath
+            })
+            bash.set(nativeBashExecutable)
+            go.set(providers.environmentVariable("REFRA_GO").orElse("go"))
+            output.set(layout.buildDirectory.dir("generated/rclone/${variant.name}"))
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(task) { it.output }
+    }
 }

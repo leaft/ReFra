@@ -1067,4 +1067,6 @@
         <item quantity="one">%1$d 年前</item>
         <item quantity="other">%1$d 年前</item>
     </plurals>
+    <string name="cloud_provider_desc_pikpak_rclone">直接將相片和影片備份到 PikPak。</string>
+    <string name="cloud_help_pikpak_rclone">使用 PikPak 帳號電子郵件和密碼登入。</string>
 </resources>

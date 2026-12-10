@@ -21,6 +21,7 @@ import com.dot.gallery.generated.resources.cloud_api_key_hint
 import com.dot.gallery.generated.resources.cloud_email
 import com.dot.gallery.generated.resources.cloud_help_immich
 import com.dot.gallery.generated.resources.cloud_help_nextcloud
+import com.dot.gallery.generated.resources.cloud_help_pikpak_rclone
 import com.dot.gallery.generated.resources.cloud_help_nfs
 import com.dot.gallery.generated.resources.cloud_help_owncloud
 import com.dot.gallery.generated.resources.cloud_help_smb
@@ -50,7 +51,7 @@ enum class ProviderCategory {
     /** Shown as its own card with no section header (e.g. Immich). */
     STANDALONE,
 
-    /** WebDAV-protocol servers grouped under "ownCloud variants". */
+    /** Providers shown under "Cloud storage". */
     OWNCLOUD_VARIANT,
 
     /** LAN network filesystems (SMB/NFS) grouped under "Network shares". */
@@ -100,6 +101,7 @@ data class ProviderUiDescriptor(
     val urlRegex: Regex,
     val urlHintRes: StringResource,
     val credentialFields: List<CredentialField>,
+    val fixedServerUrl: String? = null,
     /** Reachable on the local network only — surfaces a LAN-only note + offline hints. */
     val isLanOnly: Boolean = false,
     /** Optional per-provider "how to connect" help text shown on the add screen. */
@@ -199,6 +201,24 @@ object ProviderUiDescriptors {
                 )
             )
         }
+
+        put(
+            ProviderType.PIKPAK_RCLONE,
+            ProviderUiDescriptor(
+                providerType = ProviderType.PIKPAK_RCLONE,
+                category = ProviderCategory.OWNCLOUD_VARIANT,
+                icon = Icons.Outlined.CloudQueue,
+                urlRegex = httpRegex,
+                urlHintRes = Res.string.cloud_server_url_hint,
+                fixedServerUrl = "https://api-drive.mypikpak.com",
+                setupHintRes = Res.string.cloud_help_pikpak_rclone,
+                credentialFields = listOf(
+                    usernameField.copy(labelRes = Res.string.cloud_email, keyboardType = KeyboardType.Email),
+                    passwordField
+                ),
+                credentialsSatisfied = webDavSatisfied
+            )
+        )
 
         put(
             ProviderType.SMB,

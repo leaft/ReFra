@@ -631,6 +631,7 @@ fun CloudProviderSettingsContent(
 
 private val libraryScopeProviders = setOf(
     ProviderType.WEBDAV,
+    ProviderType.PIKPAK_RCLONE,
     ProviderType.NEXTCLOUD,
     ProviderType.OWNCLOUD
 )

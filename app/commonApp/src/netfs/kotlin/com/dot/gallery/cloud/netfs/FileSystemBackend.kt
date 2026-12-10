@@ -5,6 +5,7 @@
 
 package com.dot.gallery.cloud.netfs
 
+import android.content.res.AssetFileDescriptor
 import com.dot.gallery.cloud.core.CloudServerConfig
 import com.dot.gallery.cloud.core.ProviderType
 import java.io.EOFException
@@ -144,6 +145,8 @@ interface FileSystemBackend {
 
     val providerType: ProviderType
     val displayName: String
+    val canCleanUpFailedWrite: Boolean get() = true
+    val requiresContentVerification: Boolean get() = false
 
     /** Open an authenticated session and resolve the base path. Throws on failure. */
     fun connect(config: CloudServerConfig): NetFsConnection
@@ -161,6 +164,8 @@ interface FileSystemBackend {
 
     /** Create/overwrite [path] with [size] bytes from [data]. */
     fun write(conn: NetFsConnection, path: String, data: InputStream, size: Long)
+
+    fun writeFile(conn: NetFsConnection, path: String, asset: AssetFileDescriptor): Boolean = false
 
     /** Delete the file at [path]. */
     fun delete(conn: NetFsConnection, path: String)

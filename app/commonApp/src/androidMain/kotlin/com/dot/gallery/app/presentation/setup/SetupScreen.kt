@@ -10,6 +10,7 @@ import org.jetbrains.compose.resources.stringResource
 import com.dot.gallery.generated.resources.cloud_provider_desc_nfs
 import com.dot.gallery.generated.resources.cloud_provider_desc_smb
 import com.dot.gallery.generated.resources.cloud_provider_desc_webdav
+import com.dot.gallery.generated.resources.cloud_provider_desc_pikpak_rclone
 import com.dot.gallery.generated.resources.cloud_provider_desc_owncloud
 import com.dot.gallery.generated.resources.cloud_provider_desc_nextcloud
 import com.dot.gallery.generated.resources.cloud_provider_desc_immich
@@ -395,6 +396,7 @@ private fun setupProviderDescription(type: ProviderType): String = when (type) {
     ProviderType.NEXTCLOUD -> stringResource(Res.string.cloud_provider_desc_nextcloud)
     ProviderType.OWNCLOUD -> stringResource(Res.string.cloud_provider_desc_owncloud)
     ProviderType.WEBDAV -> stringResource(Res.string.cloud_provider_desc_webdav)
+    ProviderType.PIKPAK_RCLONE -> stringResource(Res.string.cloud_provider_desc_pikpak_rclone)
     ProviderType.SMB -> stringResource(Res.string.cloud_provider_desc_smb)
     ProviderType.NFS -> stringResource(Res.string.cloud_provider_desc_nfs)
     else -> type.displayName

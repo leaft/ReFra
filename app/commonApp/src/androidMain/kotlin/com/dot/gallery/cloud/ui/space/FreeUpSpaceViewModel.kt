@@ -108,9 +108,9 @@ class FreeUpSpaceViewModel @Inject constructor(
             val id = resolvedConfigId
             val preferences = runCatching { context.activeDataStore.data.first() }.getOrNull()
             val config = configDao.getById(id)
-            val defaultDays = if (config?.providerType == ProviderType.WEBDAV &&
-                !config.apiKey.isNullOrBlank() && preferences?.get(autoEnabledKey(id)) != true
-            ) PIKPAK_DEFAULT_CUTOFF_DAYS else FREE_UP_SPACE_DEFAULT_CUTOFF_DAYS
+            val pikPak = config?.providerType == ProviderType.PIKPAK_RCLONE ||
+                (config?.providerType == ProviderType.WEBDAV && !config.apiKey.isNullOrBlank())
+            val defaultDays = if (pikPak && preferences?.get(autoEnabledKey(id)) != true) PIKPAK_DEFAULT_CUTOFF_DAYS else FREE_UP_SPACE_DEFAULT_CUTOFF_DAYS
             _uiState.update {
                 it.copy(
                     preferencesLoaded = true,

@@ -26,6 +26,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: native/rclone/go.sum
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
@@ -75,6 +79,7 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/refra-badging.txt"
           grep -Fq "package: name='com.dot.gallery.debug'" "$RUNNER_TEMP/refra-badging.txt"
           grep -Exq "native-code: 'arm64-v8a' *" "$RUNNER_TEMP/refra-badging.txt"
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/librefra_rclone.so'
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee "$RUNNER_TEMP/refra-apksigner.txt"
           certificate="$(cat "$RUNNER_TEMP/refra-signer-sha256")"
           awk -v expected="$certificate" '

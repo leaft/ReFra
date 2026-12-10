@@ -229,11 +229,11 @@ fun CloudAddServerContent(
     val canSave = state.serverUrl.isNotBlank() && isUrlValid && hasRequiredCredentials && !state.isSaving
 
     // Wizard steps (add mode only). Sync step is skipped in edit mode.
-    val steps = remember(isEditMode) {
+    val steps = remember(isEditMode, descriptor.fixedServerUrl) {
         buildList {
-            add(CloudSetupStep.SERVER)
+            if (descriptor.fixedServerUrl == null) add(CloudSetupStep.SERVER)
             add(CloudSetupStep.CREDENTIALS)
-            add(CloudSetupStep.NETWORKING)
+            if (descriptor.fixedServerUrl == null) add(CloudSetupStep.NETWORKING)
             if (!isEditMode) add(CloudSetupStep.SYNC)
             add(CloudSetupStep.REVIEW)
         }
@@ -340,7 +340,7 @@ fun CloudAddServerContent(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (isEditMode) {
-                ServerStep(state, descriptor, isUrlValid, actions)
+                if (descriptor.fixedServerUrl == null) ServerStep(state, descriptor, isUrlValid, actions)
                 CredentialsStep(
                     state,
                     descriptor,
@@ -715,6 +715,9 @@ private fun CredentialsStep(
 
     AnimatedVisibility(showManual) {
         Column {
+            if (descriptor.fixedServerUrl != null) {
+                descriptor.setupHintRes?.let { Text(stringResource(it)) }
+            }
             descriptor.credentialFields.forEach { field ->
                 if (!field.visibleWhen(credentialValues)) return@forEach
                 val value = when (field.kind) {

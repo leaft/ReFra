@@ -26,8 +26,10 @@ internal fun isPikPakWebDavUrl(url: HttpUrl?): Boolean =
 internal class PikPakApi(
     http: OkHttpClient,
     private val token: String,
-    private val endpoint: HttpUrl = "https://api-drive.mypikpak.com/drive/v1/files".toHttpUrl()
+    private val endpoint: HttpUrl = "https://api-drive.mypikpak.com/drive/v1/files".toHttpUrl(),
+    private val requestHeaders: Map<String, String> = emptyMap()
 ) {
+    class HttpStatus(val status: Int) : IOException("PikPak directory listing returned HTTP $status")
     private val authenticated = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val previews = http.newBuilder().followSslRedirects(false).build()
 
@@ -43,9 +45,11 @@ internal class PikPakApi(
                 .addQueryParameter("thumbnail_size", "SIZE_MEDIUM")
                 .apply { pageToken?.let { addQueryParameter("page_token", it) } }
                 .build()
-            val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+            val request = Request.Builder().url(url).apply {
+                requestHeaders.forEach { (name, value) -> header(name, value) }
+            }.header("Authorization", "Bearer $token").build()
             val page = authenticated.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("PikPak directory listing returned HTTP ${response.code}")
+                if (!response.isSuccessful) throw HttpStatus(response.code)
                 try {
                     Json.parseToJsonElement(response.body.string()) as? JsonObject
                         ?: throw IOException("Malformed PikPak listing")

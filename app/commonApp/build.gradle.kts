@@ -179,7 +179,7 @@ kotlin {
                 api(libs.retrofit.kotlinx.serialization)
                 api(libs.retrofit.converter.gson)
             }
-            if (includeSmb || includeNfs) {
+            if (includeSmb || includeNfs || includeWebdav) {
                 api(libs.androidx.media3.inspector)
                 api(libs.androidx.media3.inspector.frame)
             }
@@ -235,7 +235,7 @@ kotlin.sourceSets.getByName("androidMain").kotlin.apply {
     if (includeNextcloud) srcDir("src/nextcloud/kotlin") else srcDir("src/nonextcloud/kotlin")
     if (includeOwncloud || includeNextcloud || includeWebdav) srcDir("src/webdav/kotlin")
     if (includeWebdav) srcDir("src/genericwebdav/kotlin") else srcDir("src/nogenericwebdav/kotlin")
-    if (includeSmb || includeNfs) srcDir("src/netfs/kotlin")
+    if (includeSmb || includeNfs || includeWebdav) srcDir("src/netfs/kotlin")
     if (includeSmb) srcDir("src/smb/kotlin") else srcDir("src/nosmb/kotlin")
     if (includeNfs) srcDir("src/nfs/kotlin") else srcDir("src/nonfs/kotlin")
 }

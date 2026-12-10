@@ -1073,4 +1073,6 @@
     <string name="cloud_free_space_days_range">保留天数（1–365）</string>
     <string name="cloud_policy_apply">应用</string>
     <string name="cloud_policy_cancel">取消</string>
+    <string name="cloud_provider_desc_pikpak_rclone">直接将照片和视频备份到 PikPak。</string>
+    <string name="cloud_help_pikpak_rclone">使用 PikPak 账号邮箱和密码登录。</string>
 </resources>
