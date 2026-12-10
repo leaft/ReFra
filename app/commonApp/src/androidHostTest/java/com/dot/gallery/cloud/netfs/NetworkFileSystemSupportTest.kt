@@ -53,6 +53,32 @@ class NetworkFileSystemSupportTest {
     }
 
     @Test
+    fun directoryScanPublishesBatchesBeforeASecondFolderCanFail() {
+        val visited = mutableListOf<String>()
+        val photoPaths = (1..130).map { "Camera/$it.jpg" }
+        val stored = mutableListOf<String>()
+        val batches = walkNetFsMediaBatches(
+            roots = listOf("Camera", "Downloads"),
+            batchSize = 128,
+            loadFolder = { path ->
+                visited += path
+                if (path == "Downloads") throw IOException("Directory listing interrupted")
+                photoPaths.map { entry(it, 1) }
+            },
+            isMedia = { it.name.endsWith(".jpg") }
+        ).iterator()
+
+        stored += batches.next().map { it.relativePath }
+        assertEquals(photoPaths.take(128), stored)
+        assertEquals(listOf("Camera"), visited)
+
+        stored += batches.next().map { it.relativePath }
+        assertTrue(runCatching { batches.hasNext() }.exceptionOrNull() is IOException)
+        assertEquals(listOf("Camera", "Downloads"), visited)
+        assertEquals(photoPaths, stored)
+    }
+
+    @Test
     fun mediaIndexBuildsAlbumCountAndNewestCover() {
         val stats = NetFsMediaIndex(entries).albumStats("Trips")
 

@@ -22,6 +22,7 @@ import dev.brewkits.kmpworkmanager.background.domain.TaskTrigger
 import dev.brewkits.kmpworkmanager.background.domain.WorkerEnvironment
 import dev.brewkits.kmpworkmanager.background.domain.WorkerResult
 import com.dot.gallery.cloud.core.capabilities.RemoteMediaProvider
+import com.dot.gallery.cloud.core.capabilities.BatchedCloudIndexProvider
 import com.dot.gallery.cloud.core.capabilities.SyncCapableProvider
 import com.dot.gallery.cloud.core.capabilities.SyncDelta
 import com.dot.gallery.data.dao.CloudMediaDao
@@ -95,9 +96,9 @@ class CloudSyncWorker @Inject constructor(
                 val syncResult = syncIncrementally(
                     lastWatermark = previousState?.lastSyncTimestamp ?: 0L,
                     nextWatermark = syncStartedAt,
-                    fetch = { syncProvider.getSyncDelta(it, reconcileIndex) },
+                    fetch = { fetchCloudSyncDelta(syncProvider, it, reconcileIndex, cloudMediaDao) },
                     persist = { delta ->
-                        printDebug("CloudSyncWorker: ${delta.items.size} changes, ${delta.deletedRemoteIds.size} deletions for ${config.providerType.displayName} #${config.id}")
+                        printDebug("CloudSyncWorker: ${delta.items.size + delta.appliedItemCount} changes, ${delta.deletedRemoteIds.size} deletions for ${config.providerType.displayName} #${config.id}")
                         applyCloudSyncDelta(applicationContext, cloudMediaDao, config, delta)
                     },
                     advanceWatermark = { timestamp ->
@@ -197,6 +198,17 @@ class CloudSyncWorker @Inject constructor(
 class CloudSyncWorkerAdapter : GalleryWorkerAdapter(CloudSyncWorker.WORKER_NAME) {
     override suspend fun run(input: WorkInput, env: WorkerEnvironment): WorkerResult =
         WorkComponentHolder.component.cloudSyncWorker.doWork(input, env)
+}
+
+internal suspend fun fetchCloudSyncDelta(
+    provider: SyncCapableProvider,
+    timestamp: Long,
+    reconcileIndex: Boolean,
+    cloudMediaDao: CloudMediaDao
+): Result<SyncDelta> = if (provider is BatchedCloudIndexProvider) {
+    provider.getBatchedSyncDelta(timestamp, reconcileIndex) { cloudMediaDao.insertAll(it) }
+} else {
+    provider.getSyncDelta(timestamp, reconcileIndex)
 }
 
 /**

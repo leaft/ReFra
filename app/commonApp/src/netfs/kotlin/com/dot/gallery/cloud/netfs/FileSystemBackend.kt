@@ -32,6 +32,34 @@ data class NetFsEntry(
     val lastModified: Long
 )
 
+/** Walk in directory order so already-listed files can be consumed before the next request. */
+internal fun walkNetFsMediaBatches(
+    roots: List<String>,
+    batchSize: Int,
+    loadFolder: (String) -> List<NetFsEntry>,
+    isMedia: (NetFsEntry) -> Boolean
+): Sequence<List<NetFsEntry>> = sequence {
+    val pending = java.util.ArrayDeque(roots)
+    val visited = HashSet<String>()
+    while (pending.isNotEmpty()) {
+        val path = pending.removeFirst()
+        if (!visited.add(path)) continue
+        val batch = ArrayList<NetFsEntry>(batchSize)
+        for (entry in loadFolder(path)) {
+            if (entry.isDirectory) {
+                pending.addLast(entry.relativePath)
+            } else if (isMedia(entry)) {
+                batch.add(entry)
+                if (batch.size == batchSize) {
+                    yield(batch.toList())
+                    batch.clear()
+                }
+            }
+        }
+        if (batch.isNotEmpty()) yield(batch)
+    }
+}
+
 internal data class NetFsAlbumStats(
     val assetCount: Int,
     val thumbnailAssetId: String?

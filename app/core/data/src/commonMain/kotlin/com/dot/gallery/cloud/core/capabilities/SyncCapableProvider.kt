@@ -77,3 +77,17 @@ interface SyncCapableProvider : MediaCapabilityProvider {
      */
     suspend fun remoteExists(localMedia: Media, targetPath: String? = null): Boolean = false
 }
+
+
+/** A directory-backed provider can persist completed batches during a scan. */
+interface BatchedCloudIndexProvider {
+    /**
+     * Deliver confirmed assets as they are listed. A failed scan leaves those rows in place
+     * and produces no complete index, so callers cannot prune unvisited rows.
+     */
+    suspend fun getBatchedSyncDelta(
+        timestamp: Long,
+        reconcileIndex: Boolean,
+        onBatch: suspend (List<CloudMediaEntity>) -> Unit
+    ): Result<SyncDelta>
+}

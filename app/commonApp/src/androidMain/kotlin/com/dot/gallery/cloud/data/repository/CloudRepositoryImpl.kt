@@ -66,6 +66,7 @@ import com.dot.gallery.core.presentation.util.update
 import com.dot.gallery.cloud.core.ProviderRegistry
 import com.dot.gallery.cloud.network.ServerUrlResolver
 import com.dot.gallery.cloud.sync.applyCloudSyncDelta
+import com.dot.gallery.cloud.sync.fetchCloudSyncDelta
 import com.dot.gallery.domain.uri.query
 import com.dot.gallery.cloud.data.repository.CloudRepository
 import com.dot.gallery.cloud.data.repository.CloudRepositoryImpl
@@ -499,9 +500,11 @@ class CloudRepositoryImpl @Inject constructor(
             try {
                 val previousState = syncStateDao.get(config.providerType, config.id)
                 val now = System.currentTimeMillis()
-                val delta = syncProvider.getSyncDelta(
+                val delta = fetchCloudSyncDelta(
+                    syncProvider,
                     previousState?.lastSyncTimestamp ?: 0L,
-                    reconcileIndex = true
+                    reconcileIndex = true,
+                    cloudMediaDao = cloudMediaDao
                 ).getOrElse {
                     printWarn(
                         "cloud.sync",

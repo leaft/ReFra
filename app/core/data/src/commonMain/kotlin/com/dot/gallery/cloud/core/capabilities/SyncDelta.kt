@@ -26,8 +26,10 @@ import com.dot.gallery.core.util.or
 data class SyncDelta(
     val items: List<CloudMediaEntity>,
     val deletedRemoteIds: List<String> = emptyList(),
-    val completeRemoteIds: List<String>? = null
+    val completeRemoteIds: List<String>? = null,
+    /** Rows already written by a batched scan callback. */
+    val appliedItemCount: Int = 0
 ) {
     /** Number of upserted + provider-reported deleted rows (pruned-by-index rows not included). */
-    val changedCount: Int get() = items.size + deletedRemoteIds.size
+    val changedCount: Int get() = items.size + appliedItemCount + deletedRemoteIds.size
 }

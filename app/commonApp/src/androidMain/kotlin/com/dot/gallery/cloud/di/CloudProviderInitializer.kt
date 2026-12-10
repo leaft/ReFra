@@ -14,9 +14,11 @@ import com.dot.gallery.cloud.core.auth.CloudConnectionException
 import com.dot.gallery.cloud.core.MediaCapabilityProvider
 import com.dot.gallery.cloud.core.ProviderInstanceFactory
 import com.dot.gallery.cloud.core.ProviderType
+import com.dot.gallery.cloud.core.capabilities.BatchedCloudIndexProvider
 import com.dot.gallery.cloud.core.capabilities.RemoteMediaProvider
 import com.dot.gallery.cloud.core.capabilities.TagsCapableProvider
 import com.dot.gallery.data.dao.CloudMediaDao
+import com.dot.gallery.data.entity.CloudMediaEntity
 import com.dot.gallery.data.dao.CloudServerConfigDao
 import com.dot.gallery.data.dao.CloudTagDao
 import com.dot.gallery.data.entity.CloudMediaTagEntity
@@ -164,19 +166,28 @@ class CloudProviderInitializer @Inject constructor(
             indexProgressManager.start(configId, label)
             try {
                 val previousSmartFeatureRevisions = cloudMediaDao.getSmartFeatureRevisions(configId)
-                val total = fetchAllCloudIndexPages(
-                    pageSize = PREFETCH_PAGE_SIZE,
-                    maxPages = MAX_PREFETCH_PAGES,
-                    fetchPage = { page, pageSize ->
-                        fetchCloudIndexPage(PREFETCH_PAGE_TIMEOUT_MILLIS) {
-                            provider.getRemoteAssets(page, pageSize).first()
-                        }
-                    },
-                    onPage = { items, indexedCount ->
-                        if (items.isNotEmpty()) cloudMediaDao.insertAll(items)
-                        indexProgressManager.update(configId, indexedCount, label)
-                    }
-                ).getOrThrow()
+                val savePage: suspend (List<CloudMediaEntity>, Int) -> Unit = { items, count ->
+                    if (items.isNotEmpty()) cloudMediaDao.insertAll(items)
+                    indexProgressManager.update(configId, count, label)
+                }
+                val total = if (provider is BatchedCloudIndexProvider) {
+                    var indexedCount = 0
+                    provider.getBatchedSyncDelta(timestamp = 0L, reconcileIndex = true) { items ->
+                        indexedCount += items.size
+                        savePage(items, indexedCount)
+                    }.getOrThrow().appliedItemCount
+                } else {
+                    fetchAllCloudIndexPages(
+                        pageSize = PREFETCH_PAGE_SIZE,
+                        maxPages = MAX_PREFETCH_PAGES,
+                        fetchPage = { page, pageSize ->
+                            fetchCloudIndexPage(PREFETCH_PAGE_TIMEOUT_MILLIS) {
+                                provider.getRemoteAssets(page, pageSize).first()
+                            }
+                        },
+                        onPage = savePage
+                    ).getOrThrow()
+                }
                 pendingCloudFavoriteStore.applyForAccount(
                     provider.providerType,
                     configId,

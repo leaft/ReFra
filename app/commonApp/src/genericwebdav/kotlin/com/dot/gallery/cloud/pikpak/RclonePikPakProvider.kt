@@ -10,7 +10,10 @@ import android.graphics.BitmapFactory
 import android.util.Size
 import com.dot.gallery.cloud.core.CloudLibraryScope
 import com.dot.gallery.cloud.core.ThumbnailSize
+import com.dot.gallery.cloud.core.capabilities.BatchedCloudIndexProvider
 import com.dot.gallery.cloud.core.capabilities.CloudPreview
+import com.dot.gallery.cloud.core.capabilities.SyncDelta
+import com.dot.gallery.data.entity.CloudMediaEntity
 import com.dot.gallery.cloud.core.cloudLibraryRoots
 import com.dot.gallery.cloud.core.libraryScope
 import com.dot.gallery.cloud.netfs.NetFsConnection
@@ -38,9 +41,15 @@ internal class RclonePikPakProvider(
     private val configDao: CloudServerConfigDao,
     private val uploadPrefDao: CloudUploadPrefDao,
     private val pikpak: RclonePikPakBackend
-) : NetworkFileSystemProvider(context, cloudMediaDao, pikpak) {
+) : NetworkFileSystemProvider(context, cloudMediaDao, pikpak), BatchedCloudIndexProvider {
     private val digests by lazy { PikPakDigestCache(context) }
     private val cache by lazy { CloudMediaCache(context) }
+
+    override suspend fun getBatchedSyncDelta(
+        timestamp: Long,
+        reconcileIndex: Boolean,
+        onBatch: suspend (List<CloudMediaEntity>) -> Unit
+    ): Result<SyncDelta> = getBatchedNetworkIndex(timestamp, reconcileIndex, onBatch)
 
     override suspend fun libraryRoots(): List<String> {
         val id = currentConfig?.id ?: return listOf("")

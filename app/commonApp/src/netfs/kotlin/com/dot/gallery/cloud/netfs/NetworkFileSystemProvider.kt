@@ -115,6 +115,7 @@ open class NetworkFileSystemProvider(
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
     override val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    @Volatile
     protected var currentConfig: CloudServerConfig? = null
         private set
 
@@ -129,6 +130,7 @@ open class NetworkFileSystemProvider(
     @Volatile
     private var mediaIndex: Pair<List<String>, NetFsMediaIndex>? = null
     private val mediaIndexLock = Any()
+    private val batchedIndexMutex = Mutex()
     private val mutationMutex = Mutex()
 
     override val isAvailable: Boolean
@@ -972,6 +974,70 @@ open class NetworkFileSystemProvider(
             }
         }
 
+    protected suspend fun getBatchedNetworkIndex(
+        timestamp: Long,
+        reconcileIndex: Boolean,
+        onBatch: suspend (List<CloudMediaEntity>) -> Unit
+    ): Result<SyncDelta> = withContext(Dispatchers.IO) {
+        // Startup prefetch and a sync can request the same scan simultaneously.
+        val previousIndex = mediaIndex
+        try {
+            batchedIndexMutex.withLock {
+                val conn = requireConnection()
+                val config = currentConfig ?: error("Not configured")
+                val roots = libraryRoots()
+                val backupRoots = if (timestamp > 0L && !reconcileIndex && roots == listOf("")) {
+                    routineSyncRoots()
+                } else null
+                val scanRoots = backupRoots ?: roots
+                val generation = connectionGeneration
+                val concurrentIndex = mediaIndex
+                    ?.takeIf { it !== previousIndex && it.first == scanRoots }
+                    ?.second
+                val batches = concurrentIndex?.inAlbum("")?.asSequence()?.chunked(INDEX_BATCH_SIZE)
+                    ?: scanMediaBatches(scanRoots)
+                val entries = ArrayList<NetFsEntry>()
+                val iterator = batches.iterator()
+                while (true) {
+                    val batch = runInterruptible {
+                        if (iterator.hasNext()) iterator.next() else null
+                    } ?: break
+                    check(connection === conn && currentConfig === config) {
+                        "Network filesystem connection changed during indexing"
+                    }
+                    onBatch(batch.map { it.toEntity(config.id) })
+                    entries.addAll(batch)
+                }
+                // A disconnected, interrupted or concurrently modified scan must not
+                // authorize removal of entries that might still exist on the server.
+                val complete = synchronized(this@NetworkFileSystemProvider) {
+                    if (generation != connectionGeneration || connection !== conn || currentConfig !== config) {
+                        false
+                    } else {
+                        if (backupRoots == null && concurrentIndex == null) {
+                            mediaIndex = roots to NetFsMediaIndex(entries.sortedBy { it.relativePath })
+                        }
+                        true
+                    }
+                }
+                check(complete) { "Cloud library changed during indexing" }
+                Result.success(
+                    SyncDelta(
+                        items = emptyList(),
+                        completeRemoteIds = if (backupRoots == null && roots == listOf("")) {
+                            entries.map { it.relativePath }
+                        } else null,
+                        appliedItemCount = entries.size
+                    )
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
     protected open suspend fun libraryRoots(): List<String> = listOf("")
     protected open suspend fun routineSyncRoots(): List<String>? = null
     protected open fun indexPrunesOnBrowse(): Boolean = true
@@ -1072,30 +1138,24 @@ open class NetworkFileSystemProvider(
         }
     }
 
-    private fun scanMedia(roots: List<String>): List<NetFsEntry> {
-        val media = ArrayList<NetFsEntry>()
-        val pending = java.util.ArrayDeque(roots)
-        val visited = HashSet<String>()
-        while (pending.isNotEmpty()) {
-            val path = pending.removeFirst()
-            if (!visited.add(path)) continue
-            if (Thread.currentThread().isInterrupted) throw CancellationException("Cloud scan cancelled")
-            val directory = try {
-                listDirWithRetry(path)
-            } catch (e: java.io.FileNotFoundException) {
-                if (path !in roots || path.isEmpty()) throw e
-                emptyList()
-            }
-            directory.forEach { entry ->
-                if (entry.isDirectory) {
-                    pending.addLast(entry.relativePath)
-                } else if (entry.name.substringAfterLast('.', "").lowercase() in mediaExtensions) {
-                    media.add(entry)
+    private fun scanMedia(roots: List<String>): List<NetFsEntry> =
+        scanMediaBatches(roots).flatten().sortedBy { it.relativePath }.toList()
+
+    private fun scanMediaBatches(roots: List<String>): Sequence<List<NetFsEntry>> =
+        walkNetFsMediaBatches(
+            roots = roots,
+            batchSize = INDEX_BATCH_SIZE,
+            loadFolder = { path ->
+                if (Thread.currentThread().isInterrupted) throw CancellationException("Cloud scan cancelled")
+                try {
+                    listDirWithRetry(path)
+                } catch (error: java.io.FileNotFoundException) {
+                    if (path !in roots || path.isEmpty()) throw error
+                    emptyList()
                 }
-            }
-        }
-        return media.sortedBy { it.relativePath }
-    }
+            },
+            isMedia = { entry -> entry.name.substringAfterLast('.', "").lowercase() in mediaExtensions }
+        )
 
     private fun listDirWithRetry(path: String): List<NetFsEntry> {
         var failure: Exception? = null
@@ -1166,6 +1226,7 @@ open class NetworkFileSystemProvider(
     }
 
     private companion object {
+        const val INDEX_BATCH_SIZE = 128
         const val SCAN_LIST_RETRIES = 3
         const val SCAN_RETRY_DELAY_MILLIS = 250L
 
