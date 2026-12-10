@@ -69,6 +69,7 @@ import com.dot.gallery.core.util.or
 import com.dot.gallery.core.presentation.util.add
 import com.dot.gallery.core.presentation.util.update
 import com.dot.gallery.cloud.core.ProviderRegistry
+import com.dot.gallery.core.logging.LogSanitizer
 import com.dot.gallery.core.logging.printDebug
 import com.dot.gallery.core.logging.printWarn
 import com.dot.gallery.data.entity.backupFingerprint
@@ -322,6 +323,7 @@ class CloudUploadWorker @Inject constructor(
             val totalItems = tasks.size
             var completedItems = 0
             var failedItems = 0
+            var latestFailure = ""
             val completedFiles = mutableListOf<String>()
             val failedFiles = mutableListOf<String>()
             val uploadedAssets = mutableListOf<UploadedAsset>()
@@ -381,6 +383,10 @@ class CloudUploadWorker @Inject constructor(
                                         printDebug("CloudUploadWorker: [${task.accountLabel}] uploaded ${task.media.label}")
                                     }?.onFailure { e ->
                                         failedItems++
+                                        latestFailure = LogSanitizer.sanitize(
+                                            e.message?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                                                ?: e.javaClass.simpleName
+                                        ).take(240)
                                         failedFiles.add(task.media.label)
                                         printDebug("CloudUploadWorker: [${task.accountLabel}] upload failed for ${task.media.label}: ${e.message}")
                                     }
@@ -391,6 +397,7 @@ class CloudUploadWorker @Inject constructor(
                                             KEY_CHECKED_ITEMS to totalItems,
                                             KEY_COMPLETED_ITEMS to completedItems,
                                             KEY_FAILED_ITEMS to failedItems,
+                                            KEY_LATEST_FAILURE to latestFailure,
                                             KEY_CURRENT_FILE to task.media.label,
                                             KEY_CURRENT_ACCOUNT to task.accountLabel,
                                             KEY_COMPLETED_FILES to completedFiles.takeLast(MAX_TRACKED_FILES).toTypedArray(),
@@ -411,6 +418,7 @@ class CloudUploadWorker @Inject constructor(
                 KEY_CHECKED_ITEMS to totalItems,
                 KEY_COMPLETED_ITEMS to completedItems,
                 KEY_FAILED_ITEMS to failedItems,
+                KEY_LATEST_FAILURE to latestFailure,
                 KEY_CURRENT_FILE to "",
                 KEY_CURRENT_ACCOUNT to "",
                 KEY_COMPLETED_FILES to completedFiles.takeLast(MAX_TRACKED_FILES).toTypedArray(),
@@ -795,6 +803,7 @@ class CloudUploadWorker @Inject constructor(
         const val KEY_CHECKED_ITEMS = "checked_items"
         const val KEY_COMPLETED_ITEMS = "completed_items"
         const val KEY_FAILED_ITEMS = "failed_items"
+        const val KEY_LATEST_FAILURE = "latest_failure"
         const val KEY_COMPLETED_FILES = "completed_files"
         const val KEY_FAILED_FILES = "failed_files"
         const val KEY_MANUAL = "manual"

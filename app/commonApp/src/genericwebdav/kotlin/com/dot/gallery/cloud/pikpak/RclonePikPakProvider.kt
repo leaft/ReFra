@@ -67,20 +67,18 @@ internal class RclonePikPakProvider(
         sha1: String?
     ): Boolean {
         val item = pikpak.item(conn, path) ?: return false
-        if (item.isFolder || item.size != localMedia.size || item.gcid.isNullOrBlank() ||
-            item.phase != "PHASE_TYPE_COMPLETE"
-        ) return false
+        if (!item.canVerify(localMedia.size)) return false
         return item.matches(localMedia.size, localGcid(localMedia, sha1))
     }
 
     override suspend fun remoteExists(localMedia: Media, targetPath: String?): Boolean =
         withContext(Dispatchers.IO) {
-            try {
-                verifyBackendContent(requireConnection(), deterministicRemoteId(localMedia, targetPath), localMedia, null)
-            } catch (_: IOException) {
-                false
-            }
+            val path = deterministicRemoteId(localMedia, targetPath)
+            pikpak.item(requireConnection(), path)?.canVerify(localMedia.size) == true
         }
+
+    private fun PikPakItem.canVerify(expectedSize: Long): Boolean =
+        !isFolder && size == expectedSize && !gcid.isNullOrBlank() && phase == "PHASE_TYPE_COMPLETE"
 
     private suspend fun localGcid(media: Media, sha1: String?): String {
         if (sha1 != null) digests.get(sha1, media.size)?.let { return it }

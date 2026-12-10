@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/configmap"
 )
 
 type existingTarget struct {
@@ -96,5 +98,43 @@ func TestLocalRcloneSourceCanBeReopenedAndRanged(t *testing.T) {
 	}
 	if !strings.EqualFold(string(got), "bytes") {
 		t.Fatalf("incorrect range data: %q", got)
+	}
+}
+
+type refreshedSession struct {
+	fs.Fs
+	config    *accountConfig
+	refreshes int
+}
+
+func (f *refreshedSession) UserInfo(context.Context) (map[string]string, error) {
+	f.refreshes++
+	f.config.Set("token", `{"access_token":"new-access"}`)
+	f.config.Set("captcha_token", `{"captcha_token":"new-proof"}`)
+	return nil, nil
+}
+
+func TestMetadataAuthorizationRefreshesThroughRclone(t *testing.T) {
+	config := &accountConfig{values: configmap.Simple{
+		"token": `{"access_token":"old-access"}`,
+		"captcha_token": `{"captcha_token":"old-proof","expiry":"` +
+			time.Now().Add(-time.Minute).UTC().Format(time.RFC3339) + `"}`,
+		"device_id": "registered-device",
+	}}
+	remote := &refreshedSession{config: config}
+	s := session{ctx: context.Background(), remote: remote, config: config}
+	for range 2 {
+		data, err := s.run(request{Op: "metadataAuth"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		auth := data.(map[string]string)
+		if auth["accessToken"] != "new-access" || auth["captchaToken"] != "new-proof" ||
+			auth["deviceId"] != "registered-device" {
+			t.Fatal("metadata did not receive the current rclone session")
+		}
+	}
+	if remote.refreshes != 1 {
+		t.Fatalf("rclone session refreshed %d times, expected once", remote.refreshes)
 	}
 }

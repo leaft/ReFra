@@ -17,10 +17,12 @@ import (
 
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/pikpak"
+	"github.com/rclone/rclone/backend/pikpak/api"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/configstruct"
 	"github.com/rclone/rclone/fs/config/obscure"
+	"golang.org/x/oauth2"
 )
 
 type accountConfig struct {
@@ -62,11 +64,10 @@ type request struct {
 }
 
 type entry struct {
-	Path string `json:"path"
-	"path/filepath"`
-	Directory bool  `json:"directory"`
-	Size      int64 `json:"size"`
-	Modified  int64 `json:"modified"`
+	Path      string `json:"path"`
+	Directory bool   `json:"directory"`
+	Size      int64  `json:"size"`
+	Modified  int64  `json:"modified"`
 }
 
 type response struct {
@@ -131,6 +132,43 @@ func openSession(req request) (map[string]any, error) {
 func validPath(value string) bool {
 	return value == "" || (!strings.HasPrefix(value, "/") && value == path.Clean(value) &&
 		value != "." && value != ".." && !strings.HasPrefix(value, "../") && !strings.ContainsRune(value, 0))
+}
+
+// For GCID verification ReFra reads PikPak metadata with the same authorized
+// session that rclone uses for transfers. The proof is kept in memory only.
+func (s *session) metadataAuth(ctx context.Context, refresh bool) (map[string]string, error) {
+	read := func() (map[string]string, bool) {
+		tokenJSON, _ := s.config.Get("token")
+		proofJSON, _ := s.config.Get("captcha_token")
+		device, _ := s.config.Get("device_id")
+		var token oauth2.Token
+		var proof api.CaptchaToken
+		if json.Unmarshal([]byte(tokenJSON), &token) != nil || !token.Valid() ||
+			json.Unmarshal([]byte(proofJSON), &proof) != nil || !proof.Valid() || device == "" {
+			return nil, false
+		}
+		return map[string]string{
+			"accessToken":  token.AccessToken,
+			"captchaToken": proof.CaptchaToken,
+			"deviceId":     device,
+			"userAgent":    s.options.UserAgent,
+		}, true
+	}
+	if refresh {
+		// A rejected directory request is retried through the stock backend,
+		// which owns refreshing authorization for this exact endpoint.
+		if _, err := s.remote.List(ctx, ""); err != nil {
+			return nil, err
+		}
+	} else if auth, ok := read(); ok {
+		return auth, nil
+	} else if _, err := s.remote.(fs.UserInfoer).UserInfo(ctx); err != nil {
+		return nil, err
+	}
+	if auth, ok := read(); ok {
+		return auth, nil
+	}
+	return nil, errors.New("PikPak metadata authorization is unavailable")
 }
 
 func (s *session) run(req request) (any, error) {
@@ -207,8 +245,10 @@ func (s *session) run(req request) (any, error) {
 		defer stream.Close()
 		_, err = s.remote.Put(ctx, stream, fs.NewOverrideRemote(source, req.Path))
 		return nil, err
-	case "refresh":
-		return s.remote.(fs.UserInfoer).UserInfo(ctx)
+	case "metadataAuth":
+		return s.metadataAuth(ctx, false)
+	case "refreshMetadataAuth":
+		return s.metadataAuth(ctx, true)
 	case "storage":
 		return s.remote.Features().About(ctx)
 	default:

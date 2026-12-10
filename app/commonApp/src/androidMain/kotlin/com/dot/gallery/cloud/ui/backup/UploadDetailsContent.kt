@@ -60,6 +60,7 @@ import com.dot.gallery.generated.resources.cloud_upload_completed_count
 import com.dot.gallery.generated.resources.cloud_upload_details
 import com.dot.gallery.generated.resources.cloud_upload_details_not_running
 import com.dot.gallery.generated.resources.cloud_upload_failed_count
+import com.dot.gallery.generated.resources.cloud_upload_latest_failure
 import com.dot.gallery.generated.resources.cloud_upload_group_summary
 import com.dot.gallery.generated.resources.cloud_upload_nothing_pending
 import com.dot.gallery.generated.resources.cloud_upload_pending_total
@@ -205,6 +206,13 @@ private fun UploadSummaryCard(state: UploadDetailsUiState, pendingText: String?)
                 text = pendingText,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (state.latestFailure.isNotBlank()) {
+            Text(
+                text = stringResource(Res.string.cloud_upload_latest_failure, state.latestFailure),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
             )
         }
     }

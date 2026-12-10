@@ -29,7 +29,11 @@ internal class PikPakApi(
     private val endpoint: HttpUrl = "https://api-drive.mypikpak.com/drive/v1/files".toHttpUrl(),
     private val requestHeaders: Map<String, String> = emptyMap()
 ) {
-    class HttpStatus(val status: Int) : IOException("PikPak directory listing returned HTTP $status")
+    class HttpStatus(val status: Int, captchaRejected: Boolean) :
+        IOException("PikPak directory listing returned HTTP $status" +
+            if (captchaRejected) " (session verification rejected)" else "") {
+        val authenticationRejected = status == 401 || status == 403 || captchaRejected
+    }
     private val authenticated = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val previews = http.newBuilder().followSslRedirects(false).build()
 
@@ -39,7 +43,7 @@ internal class PikPakApi(
         var pageToken: String? = null
         do {
             val url = endpoint.newBuilder()
-                .addQueryParameter("parent_id", folderId)
+                .apply { if (folderId.isNotEmpty()) addQueryParameter("parent_id", folderId) }
                 .addQueryParameter("limit", "200")
                 .addQueryParameter("filters", """{"trashed":{"eq":false}}""")
                 .addQueryParameter("thumbnail_size", "SIZE_MEDIUM")
@@ -49,7 +53,13 @@ internal class PikPakApi(
                 requestHeaders.forEach { (name, value) -> header(name, value) }
             }.header("Authorization", "Bearer $token").build()
             val page = authenticated.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw HttpStatus(response.code)
+                if (!response.isSuccessful) {
+                    val errorBody = response.peekBody(4096).string()
+                    val errorCode = runCatching {
+                        (Json.parseToJsonElement(errorBody) as? JsonObject)?.text("error")
+                    }.getOrNull()
+                    throw HttpStatus(response.code, errorCode == "captcha_invalid")
+                }
                 try {
                     Json.parseToJsonElement(response.body.string()) as? JsonObject
                         ?: throw IOException("Malformed PikPak listing")

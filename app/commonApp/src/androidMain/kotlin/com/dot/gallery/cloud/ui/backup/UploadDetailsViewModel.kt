@@ -76,6 +76,7 @@ data class UploadDetailsUiState(
     val checkedItems: Int = 0,
     val completedItems: Int = 0,
     val failedItems: Int = 0,
+    val latestFailure: String = "",
     // Pending-queue preview (grouped by provider + album), with size estimate.
     val isScanning: Boolean = false,
     val groups: List<UploadGroup> = emptyList(),
@@ -115,8 +116,13 @@ class UploadDetailsViewModel @Inject constructor(
                 .collect { (workInfos, progressJson) ->
                     val active = workInfos.firstOrNull { it.state is TaskState.Running }
                         ?: workInfos.firstOrNull(::isActiveBackupWork)
+                    val progress = WorkInput.of(progressJson)
+                    val latestFailure = progress.getString(CloudUploadWorker.KEY_LATEST_FAILURE).orEmpty()
                     if (active == null) {
-                        _uiState.value = _uiState.value.copy(isWorkerRunning = false)
+                        _uiState.value = _uiState.value.copy(
+                            isWorkerRunning = false,
+                            latestFailure = latestFailure
+                        )
                         // A run just finished — the pending set changed, so recompute it.
                         if (wasRunning) {
                             wasRunning = false
@@ -125,7 +131,6 @@ class UploadDetailsViewModel @Inject constructor(
                         return@collect
                     }
                     wasRunning = true
-                    val progress = WorkInput.of(progressJson)
                     _uiState.value = _uiState.value.copy(
                         isWorkerRunning = true,
                         phase = progress.getString(CloudUploadWorker.KEY_PHASE) ?: "",
@@ -133,7 +138,8 @@ class UploadDetailsViewModel @Inject constructor(
                         totalItems = progress.getInt(CloudUploadWorker.KEY_TOTAL_ITEMS, 0),
                         checkedItems = progress.getInt(CloudUploadWorker.KEY_CHECKED_ITEMS, 0),
                         completedItems = progress.getInt(CloudUploadWorker.KEY_COMPLETED_ITEMS, 0),
-                        failedItems = progress.getInt(CloudUploadWorker.KEY_FAILED_ITEMS, 0)
+                        failedItems = progress.getInt(CloudUploadWorker.KEY_FAILED_ITEMS, 0),
+                        latestFailure = latestFailure
                     )
                 }
         }

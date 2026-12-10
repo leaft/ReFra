@@ -172,6 +172,24 @@ class PikPakSyncTest {
         }
     }
 
+    @Test
+    fun nativeMetadataUsesSessionProofAndSurfacesRejection() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json("""{"error":"captcha_invalid"}""").setResponseCode(400))
+            val api = PikPakApi(
+                OkHttpClient(), "access", server.url("/drive/v1/files"),
+                requestHeaders = mapOf("X-Captcha-Token" to "proof", "X-Device-Id" to "device")
+            )
+            val error = runCatching { api.list("") }.exceptionOrNull() as PikPakApi.HttpStatus
+            assertTrue(error.authenticationRejected)
+            val request = server.takeRequest()
+            assertEquals("Bearer access", request.getHeader("Authorization"))
+            assertEquals("proof", request.getHeader("X-Captcha-Token"))
+            assertEquals("device", request.getHeader("X-Device-Id"))
+            assertEquals(null, request.requestUrl?.queryParameter("parent_id"))
+        }
+    }
+
     private fun file(id: String, name: String) =
         PikPakItem(id, name, false, 3, "abc", "PHASE_TYPE_COMPLETE", null)
 

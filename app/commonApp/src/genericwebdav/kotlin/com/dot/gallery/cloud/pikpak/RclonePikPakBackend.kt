@@ -101,29 +101,28 @@ internal class RclonePikPakBackend(
             return current
         }
 
-        private fun metadataApi(): PikPakApi {
-            val credentials = credentials()
-            val token = JSONObject(credentials.getString("token")).getString("access_token")
-            return PikPakApi(
-                http, token, requestHeaders = mapOf(
+        private suspend fun metadataApi(refresh: Boolean = false): PikPakApi = runInterruptible(Dispatchers.IO) {
+            val operation = if (refresh) "refreshMetadataAuth" else "metadataAuth"
+            val auth = call(operation).getJSONObject("data")
+            PikPakApi(
+                http, auth.getString("accessToken"), requestHeaders = mapOf(
                     "Referer" to "https://mypikpak.com/",
+                    "User-Agent" to auth.getString("userAgent"),
                     "X-Client-Id" to "YUMx5nI8ZU8Ap8pm",
                     "X-Client-Version" to "2.0.0",
-                    "X-Device-Id" to credentials.getString("deviceId")
+                    "X-Device-Id" to auth.getString("deviceId"),
+                    "X-Captcha-Token" to auth.getString("captchaToken")
                 )
             )
         }
 
         private suspend fun listMetadata(folder: String): List<PikPakItem> {
-            val api = runInterruptible(Dispatchers.IO) { metadataApi() }
+            val api = metadataApi()
             val listed = try {
                 api.list(folder)
-            } catch (e: PikPakApi.HttpStatus) {
-                if (e.status != 401) throw e
-                runInterruptible(Dispatchers.IO) {
-                    call("refresh")
-                    metadataApi()
-                }.list(folder)
+            } catch (error: PikPakApi.HttpStatus) {
+                if (!error.authenticationRejected) throw error
+                metadataApi(refresh = true).list(folder)
             }
             val names = call("standardNames", "names" to JSONArray(listed.map(PikPakItem::name)))
                 .getJSONArray("data")

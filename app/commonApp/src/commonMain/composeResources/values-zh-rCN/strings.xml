@@ -1075,4 +1075,5 @@
     <string name="cloud_policy_cancel">取消</string>
     <string name="cloud_provider_desc_pikpak_rclone">直接将照片和视频备份到 PikPak。</string>
     <string name="cloud_help_pikpak_rclone">使用 PikPak 账号邮箱和密码登录。</string>
+    <string name="cloud_upload_latest_failure">最近的备份错误：%1$s</string>
 </resources>
