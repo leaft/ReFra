@@ -173,7 +173,6 @@ open class WebDavMediaProvider(
     private var session: WebDavSession? = null
     private val webDavClient: WebDavClient? get() = session?.webDavClient
     private val pageScanMutex = Mutex()
-    private val pageScans = ConcurrentHashMap<List<String>, LibraryPageScan>()
     private data class PikPakSession(val api: PikPakApi, val index: PikPakDirectoryIndex)
     @Volatile
     private var pikPak: PikPakSession? = null
@@ -183,6 +182,7 @@ open class WebDavMediaProvider(
     private val checksumMutex = Mutex()
     private val copyMutex = Mutex()
     private val remoteChecksumCache = ConcurrentHashMap<String, CachedRemoteChecksum>()
+    private val indexScanCache = WebDavIndexScanCache<WebDavMediaScan>(SystemClock::elapsedRealtime)
 
     // Locally-decoded video posters, keyed by remoteId + remote size so a
     // re-uploaded file re-extracts. Byte-sized LRU plus a per-key mutex: a second
@@ -220,14 +220,14 @@ open class WebDavMediaProvider(
         currentConfig = null
         session = null
         pikPak = null
-        pageScans.clear()
         remoteChecksumCache.clear()
+        indexScanCache.invalidate()
     }
 
     override fun configure(config: CloudServerConfig) {
         currentConfig = config
-        pageScans.clear()
         remoteChecksumCache.clear()
+        indexScanCache.invalidate()
         val baseUrl = config.serverUrl.trimEnd('/')
         val username = config.username ?: ""
         val password = config.password ?: ""
@@ -312,7 +312,7 @@ open class WebDavMediaProvider(
             val configId = currentConfig?.id ?: 0L
             val roots = libraryRoots(configId)
             if (page == 0) pruneOutsideLibrary(configId, roots)
-            val scan = libraryPageScan(client, roots, continuing = page != 0)
+            val scan = libraryPageScan(client, roots, page)
             if (shouldReconcileWebDavScan(page, configId, scan.complete)) {
                 val pruned = cloudMediaDao.deleteMissingRemoteMedia(
                     configId,
@@ -918,7 +918,7 @@ open class WebDavMediaProvider(
                 if (prefs.isEmpty()) return Result.success(SyncDelta(items = emptyList()))
                 cloudLibraryRoots(CloudLibraryScope.BackupFolders, config, prefs, dialect.defaultUploadFolder)
             } else roots
-            val scan = libraryPageScan(client, scanRoots, continuing = false)
+            val scan = libraryPageScan(client, scanRoots)
             Result.success(
                 SyncDelta(
                     items = scan.files.map { it.toCloudMediaEntity(configId) },
@@ -974,7 +974,7 @@ open class WebDavMediaProvider(
                 }
                 return@withContext Result.success(verified)
             }
-            val resource = client.propFind(remotePath, depth = 0).firstOrNull()
+            val resource = client.findResource(remotePath)
                 ?.takeUnless { it.isCollection }
                 ?: return@withContext Result.success(false)
             currentCoroutineContext().ensureActive()
@@ -1161,28 +1161,18 @@ open class WebDavMediaProvider(
     private fun isVideoPath(path: String): Boolean =
         path.substringAfterLast('.', "").lowercase() in videoExtensions
 
-    private data class LibraryPageScan(
-        val client: WebDavClient,
-        val scan: WebDavMediaScan,
-        val atMs: Long
-    )
-
     private suspend fun libraryPageScan(
         client: WebDavClient,
         roots: List<String>,
-        continuing: Boolean
+        page: Int? = null
     ): WebDavMediaScan = pageScanMutex.withLock {
-        val maxAgeMs = if (continuing) 600_000L else 2_000L
-        val now = SystemClock.elapsedRealtime()
-        pageScans.entries.removeIf { now - it.value.atMs >= 600_000L }
-        val snapshot = pageScans[roots]?.takeIf {
-            it.client === client && now - it.atMs < maxAgeMs
+        check(webDavClient === client) { "WebDAV connection changed before indexing" }
+        val scan = runInterruptible(Dispatchers.IO) {
+            if (page == null) indexScanCache.scanForSync(roots, client) { scanLibrary(client, roots) }
+            else indexScanCache.scanForPage(page, roots, client) { scanLibrary(client, roots) }
         }
-        snapshot?.scan ?: runInterruptible(Dispatchers.IO) { scanLibrary(client, roots) }.also {
-            if (webDavClient === client) {
-                pageScans[roots] = LibraryPageScan(client, it, SystemClock.elapsedRealtime())
-            }
-        }
+        check(webDavClient === client) { "WebDAV connection changed during indexing" }
+        scan
     }
 
     /**

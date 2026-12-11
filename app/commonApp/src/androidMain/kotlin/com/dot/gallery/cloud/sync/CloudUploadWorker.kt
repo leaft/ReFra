@@ -35,6 +35,7 @@ import dev.brewkits.kmpworkmanager.background.domain.TaskTrigger
 import dev.brewkits.kmpworkmanager.background.domain.WorkerEnvironment
 import dev.brewkits.kmpworkmanager.background.domain.WorkerResult
 import com.dot.gallery.cloud.core.ProviderCapability
+import com.dot.gallery.cloud.core.awaitSettledProvider
 import com.dot.gallery.cloud.core.UploadTargetResolver
 import com.dot.gallery.cloud.core.capabilities.RemoteMediaProvider
 import com.dot.gallery.cloud.core.capabilities.RemoteAlbumWriteProvider
@@ -162,6 +163,7 @@ class CloudUploadWorker @Inject constructor(
             val hashCache = ConcurrentHashMap<String, String>()
             var verificationTotalItems = 0
             var verificationCheckedItems = 0
+            var unavailableAccounts = false
 
             for (config in activeConfigs) {
                 // "Require charging" is a background-only constraint: a user-initiated "Upload now"
@@ -172,7 +174,13 @@ class CloudUploadWorker @Inject constructor(
                     continue
                 }
 
-                val syncProvider = registry.getByConfigId(config.id) as? SyncCapableProvider
+                val provider = registry.awaitSettledProvider(config.id, PROVIDER_SETTLE_TIMEOUT_MS)
+                if (provider == null) {
+                    printWarn("worker.cloud-upload", "account #${config.id} (${config.providerType}) is not registered yet; retrying later")
+                    unavailableAccounts = true
+                    continue
+                }
+                val syncProvider = provider as? SyncCapableProvider
                 if (syncProvider == null) {
                     printDebug("CloudUploadWorker: Provider ${config.providerType} does not support sync, skipping")
                     continue
@@ -438,9 +446,14 @@ class CloudUploadWorker @Inject constructor(
             runDeleteLocalPass()
 
             printDebug("CloudUploadWorker: Upload check complete")
-            return if (failedItems == 0) WorkerResult.Success()
+            return if (failedItems == 0 && !unavailableAccounts) WorkerResult.Success()
             else WorkerResult.Retry(
-                reason = "$failedItems of $totalItems uploads failed",
+                reason = when {
+                    unavailableAccounts && failedItems > 0 ->
+                        "$failedItems of $totalItems uploads failed; some accounts are not registered yet"
+                    unavailableAccounts -> "some accounts are not registered yet"
+                    else -> "$failedItems of $totalItems uploads failed"
+                },
                 attemptCap = MAX_BACKUP_RUN_ATTEMPTS
             )
         } catch (e: CancellationException) {
@@ -759,10 +772,11 @@ class CloudUploadWorker @Inject constructor(
                     return UploadOutcome(alreadyPresent = true)
                 }
             }
+            val revisionChecksum = checksum ?: cachedSha1(task.media, hashCache)
             val result = checksum?.let {
                 task.provider.uploadAsset(task.media, task.targetPath, it)
             } ?: task.provider.uploadAsset(task.media, task.targetPath)
-            UploadOutcome(result = result)
+            UploadOutcome(result = result.map { it.withUploadedChecksum(revisionChecksum) })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -824,6 +838,7 @@ class CloudUploadWorker @Inject constructor(
         private const val MAX_TRACKED_FILES = 50
         private const val HASH_FAILED = ""
         private const val BULK_CHECK_SIZE = 50
+        private const val PROVIDER_SETTLE_TIMEOUT_MS = 60_000L
 
         // Backup notification channels + ids.
         private const val CHANNEL_PROGRESS = "cloud_backup_progress"
@@ -997,6 +1012,9 @@ internal suspend fun cacheVerifiedBackupRevision(
     cacheSuccessfulBackupRevision(cloudMediaDao, configId, media, remote, deterministicRemoteId)
     return true
 }
+
+internal fun CloudMediaEntity.withUploadedChecksum(checksum: String?): CloudMediaEntity =
+    if (contentHash.isNullOrBlank() && !checksum.isNullOrBlank()) copy(contentHash = checksum) else this
 
 internal suspend fun cacheSuccessfulBackupRevision(
     cloudMediaDao: CloudMediaDao,
